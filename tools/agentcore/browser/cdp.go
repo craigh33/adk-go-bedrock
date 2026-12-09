@@ -137,6 +137,16 @@ func (c *cdpConn) navigate(
 	if _, err := c.call(ctx, "Page.enable", nil, sessionID); err != nil {
 		return err
 	}
+	if waitUntil != WaitUntilNone {
+		if _, err := c.call(
+			ctx,
+			"Page.setLifecycleEventsEnabled",
+			map[string]any{"enabled": true},
+			sessionID,
+		); err != nil {
+			return err
+		}
+	}
 	raw, err := c.call(ctx, "Page.navigate", map[string]any{paramURL: rawURL}, sessionID)
 	if err != nil {
 		return err
@@ -156,19 +166,37 @@ func (c *cdpConn) navigate(
 	if result.IsDownload {
 		return errors.New("navigate: URL started a download")
 	}
+	if result.FrameID == "" {
+		return errors.New("navigate: response has no frame ID")
+	}
+	if result.LoaderID == "" {
+		return c.waitForNavigationCommit(ctx, sessionID, result.FrameID, "")
+	}
 	switch waitUntil {
 	case WaitUntilNone:
-		if result.FrameID == "" {
-			return errors.New("navigate: response has no frame ID")
-		}
 		return c.waitForNavigationCommit(ctx, sessionID, result.FrameID, result.LoaderID)
 	case WaitUntilDOMContentLoaded:
-		return c.waitEvent(ctx, sessionID, "Page.domContentEventFired")
+		return c.waitForNavigationLifecycle(ctx, sessionID, result.FrameID, result.LoaderID, "DOMContentLoaded")
 	case WaitUntilLoad:
-		return c.waitEvent(ctx, sessionID, "Page.loadEventFired")
+		return c.waitForNavigationLifecycle(ctx, sessionID, result.FrameID, result.LoaderID, "load")
 	default:
 		return fmt.Errorf("navigate: invalid wait mode %q", waitUntil)
 	}
+}
+
+func (c *cdpConn) waitForNavigationLifecycle(ctx context.Context, sessionID, frameID, loaderID, name string) error {
+	return c.waitForEvent(ctx, name, func(msg cdpMessage) bool {
+		if msg.Method != "Page.lifecycleEvent" || msg.SessionID != sessionID {
+			return false
+		}
+		var params struct {
+			FrameID  string `json:"frameId"`
+			LoaderID string `json:"loaderId"`
+			Name     string `json:"name"`
+		}
+		return json.Unmarshal(msg.Params, &params) == nil &&
+			params.FrameID == frameID && params.LoaderID == loaderID && params.Name == name
+	})
 }
 
 func (c *cdpConn) waitForNavigationCommit(ctx context.Context, sessionID, frameID, loaderID string) error {
@@ -499,12 +527,6 @@ func (c *cdpConn) call(ctx context.Context, method string, params any, sessionID
 		}
 		return c.callResult(method, resp)
 	}
-}
-
-func (c *cdpConn) waitEvent(ctx context.Context, sessionID, method string) error {
-	return c.waitForEvent(ctx, method, func(msg cdpMessage) bool {
-		return msg.Method == method && (sessionID == "" || msg.SessionID == sessionID)
-	})
 }
 
 func (c *cdpConn) waitForEvent(ctx context.Context, name string, matches func(cdpMessage) bool) error {

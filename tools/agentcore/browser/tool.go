@@ -129,7 +129,7 @@ func newBrowserTool(cfg Config) (*browserTool, error) {
 	if err != nil {
 		return nil, err
 	}
-	bt.requestHandler = handler
+	bt.requestHandler = bt.validateRequestAfterMiddleware(handler)
 	urlHandler, err := applyURLMiddleware(bt.handleURLCheck, cfg.URLMiddlewares)
 	if err != nil {
 		return nil, err

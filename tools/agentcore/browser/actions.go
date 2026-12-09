@@ -460,12 +460,44 @@ func (t *browserTool) handleURLCheck(ctx context.Context, check URLCheck) error 
 	return nil
 }
 
+type requestPolicyContextKey struct{}
+
+type requestPolicyCheck struct {
+	reached      bool
+	validatedURL string
+}
+
+func (t *browserTool) validateRequestAfterMiddleware(handler RequestHandler) RequestHandler {
+	return func(ctx context.Context, request *Request) (*Response, error) {
+		var checked requestPolicyCheck
+		ctx = context.WithValue(ctx, requestPolicyContextKey{}, &checked)
+		response, err := handler(ctx, request)
+		if err != nil || response != nil || !checked.reached {
+			return response, err
+		}
+		if checked.validatedURL == "" || request.URL != checked.validatedURL {
+			if err := t.checkURL(ctx, request.URL, URLStageRequest); err != nil {
+				return nil, err
+			}
+		}
+		return nil, nil
+	}
+}
+
 func (t *browserTool) handleBrowserRequest(
 	ctx context.Context,
 	request *Request,
 ) (*Response, error) {
-	if err := t.checkURL(ctx, request.URL, URLStageRequest); err != nil {
+	checked, _ := ctx.Value(requestPolicyContextKey{}).(*requestPolicyCheck)
+	if checked != nil {
+		checked.reached = true
+	}
+	checkedURL := request.URL
+	if err := t.checkURL(ctx, checkedURL, URLStageRequest); err != nil {
 		return nil, err
+	}
+	if checked != nil {
+		checked.validatedURL = checkedURL
 	}
 	return nil, nil //nolint:nilnil // A nil response and error means continue unchanged.
 }

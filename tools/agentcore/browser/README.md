@@ -101,7 +101,7 @@ URL middleware may inspect and reject URLs, but does not change the browser dest
 
 `RequestMiddlewares` wraps request-stage browser interception. Middleware receives URL, method, headers, body, resource type, frame, network, and redirect metadata. It may mutate URL, method, headers, or body before calling `next`, return a `Response` to fulfill the request without network access, or return an error to block the request. Middleware is applied in list order, with the first entry outermost.
 
-Calling `next` applies the remaining middleware and the built-in host policy. Omitting `next` replaces request-stage host handling for that request, which supports custom routing, mocking, and policy implementations. The explicit `navigate` input and current/final page URLs are still checked against `AllowedHosts` and `DeniedHosts`. Middleware may run concurrently for separate tool calls and must be concurrency-safe. Its context carries the configured action deadline.
+Calling `next` applies the remaining middleware and the built-in host policy. If middleware changes the URL after the built-in policy runs, the tool checks the final request URL before continuing it. Omitting `next` replaces request-stage host handling for that request, which supports custom routing, mocking, and policy implementations. The explicit `navigate` input and current/final page URLs are still checked against `AllowedHosts` and `DeniedHosts`. Middleware may run concurrently for separate tool calls and must be concurrency-safe. Its context carries the configured action deadline.
 
 ### Authentication And Transport
 

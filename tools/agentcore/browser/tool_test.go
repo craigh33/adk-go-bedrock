@@ -310,7 +310,8 @@ func fakeCDPServerWithHook(t *testing.T, failMethod string, hook func(string, ma
 				"Fetch.failRequest",
 				"Fetch.fulfillRequest",
 				"Fetch.continueWithAuth",
-				"Page.enable":
+				"Page.enable",
+				"Page.setLifecycleEventsEnabled":
 				_ = conn.WriteJSON(map[string]any{"id": req.ID, "result": map[string]any{}})
 			case "Page.navigate":
 				const extensionURL = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/resource"
@@ -419,12 +420,21 @@ func fakeCDPServerWithHook(t *testing.T, failMethod string, hook func(string, ma
 				if failMethod != "Page.navigate.noLifecycleEvents" && !delayedCommit {
 					if failMethod != "Page.navigate.loadOnly" {
 						_ = conn.WriteJSON(map[string]any{
-							"method":    "Page.domContentEventFired",
+							"method":    "Page.lifecycleEvent",
 							"sessionId": "session-1",
+							"params": map[string]any{
+								"frameId": frameID, "loaderId": loaderID, "name": "DOMContentLoaded",
+							},
 						})
 					}
 					if failMethod != "Page.navigate.domOnly" {
-						_ = conn.WriteJSON(map[string]any{"method": "Page.loadEventFired", "sessionId": "session-1"})
+						_ = conn.WriteJSON(map[string]any{
+							"method":    "Page.lifecycleEvent",
+							"sessionId": "session-1",
+							"params": map[string]any{
+								"frameId": frameID, "loaderId": loaderID, "name": "load",
+							},
+						})
 					}
 				}
 				if !delayedCommit {
