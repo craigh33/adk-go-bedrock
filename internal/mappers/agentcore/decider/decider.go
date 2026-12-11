@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"unicode"
@@ -185,18 +186,49 @@ func questionKind(fields map[string]json.RawMessage) (string, error) {
 	return noulType, nil
 }
 
+// DecodeRuntimeError extracts a Decider error envelope or FastAPI validation details.
+// It returns nil for unrecognised payloads.
+func DecodeRuntimeError(body []byte, status int32) error {
+	var envelope struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &envelope) == nil && envelope.Error.Code != "" {
+		return &smithy.GenericAPIError{Code: envelope.Error.Code, Message: envelope.Error.Message}
+	}
+	if status != http.StatusUnprocessableEntity {
+		return nil
+	}
+	var validation models.HTTPValidationError
+	if json.Unmarshal(body, &validation) != nil || validation.Detail == nil {
+		return nil //nolint:nilerr // Unrecognised bodies fall back to the Runtime status.
+	}
+	var messages []string
+	for _, detail := range *validation.Detail {
+		if detail.Msg == "" {
+			continue
+		}
+		location, err := json.Marshal(detail.Loc)
+		if err == nil && len(detail.Loc) > 0 {
+			messages = append(messages, string(location)+": "+detail.Msg)
+		} else {
+			messages = append(messages, detail.Msg)
+		}
+	}
+	if len(messages) == 0 {
+		return nil
+	}
+	return errors.New(strings.Join(messages, "; "))
+}
+
 // DecodeResponse decodes generated unions and checks answers against the request.
 func DecodeResponse(body []byte, req *models.SystemOneRequest) (*models.SystemOneResponse, error) {
 	fields, err := requiredFields(body, "model", "answers", "usage")
 	if err != nil {
-		var envelope struct {
-			Error struct {
-				Code    string  `json:"code"`
-				Message *string `json:"message"`
-			} `json:"error"`
-		}
-		if json.Unmarshal(body, &envelope) == nil && envelope.Error.Code != "" && envelope.Error.Message != nil {
-			return nil, &smithy.GenericAPIError{Code: envelope.Error.Code, Message: *envelope.Error.Message}
+		if runtimeErr := DecodeRuntimeError(body, http.StatusOK); runtimeErr != nil {
+			return nil, runtimeErr
 		}
 		return nil, err
 	}

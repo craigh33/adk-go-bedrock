@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/aws/smithy-go"
 	"github.com/google/uuid"
@@ -36,7 +37,7 @@ func New(cfg Config) (*Client, error) {
 		sessionID = uuid.NewString()
 	}
 	const minSessionIDLength, maxSessionIDLength = 33, 256
-	if len(sessionID) < minSessionIDLength || len(sessionID) > maxSessionIDLength {
+	if length := utf8.RuneCountInString(sessionID); length < minSessionIDLength || length > maxSessionIDLength {
 		return nil, errors.New("decider: RuntimeSessionID must contain 33 to 256 characters")
 	}
 	return &Client{api: cfg.API, runtimeARN: runtimeARN,

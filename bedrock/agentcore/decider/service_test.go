@@ -228,7 +228,7 @@ func TestRuntimeFailures(t *testing.T) {
 		closeErr          error
 	}{
 		{name: "content type", contentType: "text/event-stream", status: http.StatusOK},
-		{name: "status", contentType: "application/json", status: http.StatusBadRequest},
+		{name: "non-JSON failure", contentType: "text/plain", status: http.StatusBadRequest},
 		{name: "close", contentType: "application/json", status: http.StatusOK, closeErr: want},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -272,5 +272,11 @@ func TestConfigAndExplicitSession(t *testing.T) {
 	client, err := New(Config{API: api, AgentRuntimeARN: " runtime ", RuntimeSessionID: id})
 	if err != nil || client.sessionID != id || client.runtimeARN != "runtime" {
 		t.Fatalf("explicit identity changed: %+v, %v", client, err)
+	}
+	for length, valid := range map[int]bool{32: false, 33: true, 256: true, 257: false} {
+		_, err = New(Config{API: api, AgentRuntimeARN: "runtime", RuntimeSessionID: strings.Repeat("é", length)})
+		if (err == nil) != valid {
+			t.Errorf("session ID with %d code points: %v", length, err)
+		}
 	}
 }

@@ -25,6 +25,10 @@ Try `I was charged twice for my last invoice` or
 go run ./examples/bedrock-agentcore-decider web api webui
 ```
 
+All web UI users share one Decider client and Runtime session in this example.
+If your application requires isolation between users or ADK sessions, create a
+separate Decider client with its own Runtime session for each isolation boundary.
+
 Set `AGENTCORE_RUNTIME_QUALIFIER` to select a Runtime endpoint, or
 `AGENTCORE_RUNTIME_SESSION_ID` to reuse a caller-owned session.
 See the [Decider client README](../../bedrock/agentcore/decider) for direct

@@ -9,6 +9,8 @@ import (
 	"net/http"
 
 	"github.com/aws/aws-sdk-go-v2/service/bedrockagentcore"
+
+	mappers "github.com/craigh33/adk-go-bedrock/internal/mappers/agentcore/decider"
 )
 
 const maxResponseBytes = 8 << 20
@@ -33,16 +35,32 @@ func (c *Client) invoke(ctx context.Context, input *bedrockagentcore.InvokeAgent
 	if err != nil {
 		return nil, fmt.Errorf("decider: invoke runtime: %w", err)
 	}
-	if out == nil || out.Response == nil {
+	if out == nil {
 		return nil, errors.New("decider: runtime returned no response body")
 	}
+	body, err := readJSONResponse(ctx, out)
+	if out.StatusCode != nil && *out.StatusCode != http.StatusOK {
+		if err == nil {
+			err = mappers.DecodeRuntimeError(body, *out.StatusCode)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("decider: unexpected runtime status: %d: %w", *out.StatusCode, err)
+		}
+		return nil, fmt.Errorf("decider: unexpected runtime status: %d", *out.StatusCode)
+	}
+	return body, err
+}
+
+func readJSONResponse(ctx context.Context, out *bedrockagentcore.InvokeAgentRuntimeOutput) ([]byte, error) {
+	if out.Response == nil {
+		return nil, errors.New("decider: runtime returned no response body")
+	}
+	var err error
 	switch {
 	case ctx.Err() != nil:
 		err = fmt.Errorf("decider: read response: %w", ctx.Err())
 	case out.StatusCode == nil:
 		err = errors.New("decider: runtime status is missing")
-	case *out.StatusCode != http.StatusOK:
-		err = fmt.Errorf("decider: unexpected runtime status: %d", *out.StatusCode)
 	case out.ContentType == nil:
 		err = errors.New("decider: response content type is missing")
 	default:

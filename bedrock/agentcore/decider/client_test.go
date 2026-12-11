@@ -6,11 +6,13 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockagentcore"
+	"github.com/aws/aws-sdk-go-v2/service/bedrockagentcore/types"
 	"github.com/aws/smithy-go"
 )
 
@@ -104,6 +106,7 @@ func TestEvaluatePreservesRuntimeErrorEnvelope(t *testing.T) {
 		{"loading", "the model is still loading", `{"error":{"code":"loading","message":"the model is still loading","state":"loading"}}`},
 		{"invalid_request", "score requires at least two levels", `{"error":{"code":"invalid_request","message":"score requires at least two levels"}}`},
 		{"inference_error", "model failed", `{"error":{"code":"inference_error","message":"model failed"}}`},
+		{"inference_error", "", `{"error":{"code":"inference_error"}}`},
 	} {
 		t.Run(test.code, func(t *testing.T) {
 			body := &trackedBody{Reader: strings.NewReader(test.body)}
@@ -127,6 +130,75 @@ func TestEvaluatePreservesRuntimeErrorEnvelope(t *testing.T) {
 				t.Fatal("response body leaked")
 			}
 		})
+	}
+}
+
+func TestEvaluateReturnedErrorStatus(t *testing.T) {
+	var req Request
+	if err := json.Unmarshal([]byte(requestFixture), &req); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name, body, want string
+		status           int32
+	}{
+		{"envelope", `{"error":{"code":"loading","message":"warming up"}}`, "503", http.StatusServiceUnavailable},
+		{"validation", `{"detail":[{"loc":["body",2],"msg":"missing"},{"loc":["state"],"msg":"invalid"}]}`,
+			`422: ["body",2]: missing; ["state"]: invalid`, http.StatusUnprocessableEntity},
+		{"unknown", `{"unexpected":"response"}`, "502", http.StatusBadGateway},
+		{"oversized", strings.Repeat(" ", maxResponseBytes+1), "503: decider: response exceeds 8 MiB", http.StatusServiceUnavailable},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body := &trackedBody{Reader: strings.NewReader(test.body)}
+			api := invokeFunc(func(context.Context, *bedrockagentcore.InvokeAgentRuntimeInput) (
+				*bedrockagentcore.InvokeAgentRuntimeOutput, error,
+			) {
+				return &bedrockagentcore.InvokeAgentRuntimeOutput{Response: body,
+					StatusCode: &test.status, ContentType: aws.String("application/json; charset=utf-8")}, nil
+			})
+			client, err := New(Config{API: api, AgentRuntimeARN: "runtime"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = client.Evaluate(t.Context(), &req)
+			if err == nil || !strings.Contains(err.Error(), test.want) || !body.closed {
+				t.Fatalf("want %q and closed body, got %v, closed=%v", test.want, err, body.closed)
+			}
+			if test.name == "envelope" {
+				var apiErr smithy.APIError
+				if !errors.As(err, &apiErr) || apiErr.ErrorCode() != "loading" ||
+					apiErr.ErrorMessage() != "warming up" {
+					t.Fatalf("lost Decider error: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestEvaluatePreservesSDKServiceError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Amzn-Errortype", "AccessDeniedException")
+		w.WriteHeader(http.StatusForbidden)
+		io.WriteString(w, `{"message":"denied"}`)
+	}))
+	t.Cleanup(server.Close)
+	api := bedrockagentcore.New(bedrockagentcore.Options{
+		Region: "eu-west-2", Credentials: aws.AnonymousCredentials{},
+		BaseEndpoint: aws.String(server.URL), HTTPClient: server.Client(),
+	})
+	client, err := New(Config{API: api, AgentRuntimeARN: "runtime"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var req Request
+	if err = json.Unmarshal([]byte(requestFixture), &req); err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Evaluate(t.Context(), &req)
+	var denied *types.AccessDeniedException
+	if !errors.As(err, &denied) || denied.ErrorMessage() != "denied" {
+		t.Fatalf("expected SDK access denied error, got %v", err)
 	}
 }
 

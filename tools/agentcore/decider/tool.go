@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"google.golang.org/adk/v2/agent"
@@ -15,6 +16,8 @@ import (
 	deciderclient "github.com/craigh33/adk-go-bedrock/bedrock/agentcore/decider"
 	mappers "github.com/craigh33/adk-go-bedrock/internal/mappers/agentcore/decider"
 )
+
+var toolNamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 // Evaluator is the decision operation consumed by the ADK tool.
 type Evaluator interface {
@@ -55,7 +58,10 @@ func New(cfg Config) (tool.Tool, error) {
 	if name == "" {
 		name = "agentcore_decider"
 	}
-	description := cfg.Description
+	if !toolNamePattern.MatchString(name) {
+		return nil, errors.New("decider tool: name must contain 1 to 64 ASCII letters, digits, underscores, or hyphens")
+	}
+	description := strings.TrimSpace(cfg.Description)
 	if description == "" {
 		description = "Evaluate text against predefined decision questions and return choices, scores, and probabilities."
 	}

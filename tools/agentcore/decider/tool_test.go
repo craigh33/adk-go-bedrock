@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"google.golang.org/adk/v2/agent"
@@ -100,5 +101,42 @@ func TestToolErrors(t *testing.T) {
 	}
 	if _, err = tool.Run(ctx, map[string]any{}); err == nil {
 		t.Fatal("missing state accepted")
+	}
+}
+
+func TestToolMetadata(t *testing.T) {
+	var question client.Question
+	if err := question.FromNoulQuestion(client.NoulQuestion{Instructions: "Urgent?"}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{
+		API: evaluatorFunc(func(context.Context, *client.Request) (*client.Response, error) {
+			return nil, errors.New("unexpected evaluation")
+		}),
+		Questions: map[string]client.Question{"urgent": question},
+	}
+	defaultTool, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"x", strings.Repeat("A", 64), "  Classify_1-v2  ", "  "} {
+		cfg.Name, cfg.Description = name, " \t "
+		value, newErr := New(cfg)
+		if newErr != nil {
+			t.Fatal(newErr)
+		}
+		want := strings.TrimSpace(name)
+		if want == "" {
+			want = "agentcore_decider"
+		}
+		if value.Name() != want || value.Description() == "" || value.Description() != defaultTool.Description() {
+			t.Fatalf("unexpected metadata for %q: %q, %q", name, value.Name(), value.Description())
+		}
+	}
+	for _, name := range []string{"classify request", "tool.name", "décider", strings.Repeat("a", 65)} {
+		cfg.Name = name
+		if _, err = New(cfg); err == nil {
+			t.Errorf("accepted invalid tool name %q", name)
+		}
 	}
 }
