@@ -109,6 +109,63 @@ func TestStartStatusStopUseAgentCoreAPI(t *testing.T) {
 	}
 }
 
+func TestStartTokenUsesOriginalFunctionCallID(t *testing.T) {
+	t.Parallel()
+	api := &fakeAgentCoreAPI{
+		startOut: &bedrockagentcore.StartBrowserSessionOutput{SessionId: aws.String("session-1")},
+	}
+	bt, err := newBrowserTool(Config{API: api, Region: "us-east-1", Credentials: testCreds()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := newFakeToolCtx(nil)
+	var tokens []string
+	for _, id := range []string{"tooluse_abc", "tooluse_abc", "tooluse-abc"} {
+		ctx.functionCallID = id
+		if _, err := bt.startSession(ctx, ctx, &browserSession{}); err != nil {
+			t.Fatal(err)
+		}
+		tokens = append(tokens, aws.ToString(api.lastStart.ClientToken))
+	}
+	if tokens[0] != tokens[1] || tokens[0] == tokens[2] {
+		t.Fatalf("expected stable retries and distinct tokens for distinct IDs, got %v", tokens)
+	}
+}
+
+func TestNavigationPolicyHasActionDeadline(t *testing.T) {
+	t.Parallel()
+	api := &fakeAgentCoreAPI{}
+	const timeout = time.Second
+	rejected := errors.New("navigation rejected")
+	policy := func(URLHandler) URLHandler {
+		return func(ctx context.Context, check URLCheck) error {
+			deadline, ok := ctx.Deadline()
+			if check.Stage != URLStageNavigate || !ok || time.Until(deadline) > timeout {
+				t.Errorf("navigation policy stage = %q, deadline = %v", check.Stage, deadline)
+			}
+			return rejected
+		}
+	}
+	bt, err := newBrowserTool(Config{
+		API: api, Region: "us-east-1", Credentials: testCreds(),
+		NavigationTimeout: timeout, URLMiddlewares: []URLMiddleware{policy},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := newFakeToolCtx(nil)
+	const url = "https://example.com"
+	if _, err := bt.runNavigate(ctx, map[string]any{paramURL: url}, &browserSession{}); !errors.Is(err, rejected) {
+		t.Errorf("navigate returned %v", err)
+	}
+	if _, err := bt.runPage(ctx, browsePageArgs{URL: url}); !errors.Is(err, rejected) {
+		t.Errorf("browse_page returned %v", err)
+	}
+	if api.lastStart != nil {
+		t.Error("started a browser session for a rejected URL")
+	}
+}
+
 func TestBrowserSessionIsScopedToADKConversationAndTool(t *testing.T) {
 	t.Parallel()
 	api := &fakeAgentCoreAPI{

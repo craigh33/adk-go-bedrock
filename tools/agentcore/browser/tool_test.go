@@ -592,6 +592,11 @@ func TestNewValidationAndDefaults(t *testing.T) {
 	}{
 		{name: "session timeout below service minimum", change: func(c *Config) { c.SessionTimeoutSeconds = minSessionTimeout - 1 }},
 		{name: "negative viewport", change: func(c *Config) { c.ViewportWidth, c.ViewportHeight = -1, -1 }},
+		{name: "missing height", change: func(c *Config) { c.ViewportWidth = 1280 }},
+		{name: "narrow viewport", change: func(c *Config) { c.ViewportWidth, c.ViewportHeight = 319, 720 }},
+		{name: "wide viewport", change: func(c *Config) { c.ViewportWidth, c.ViewportHeight = 3841, 720 }},
+		{name: "short viewport", change: func(c *Config) { c.ViewportWidth, c.ViewportHeight = 1280, 239 }},
+		{name: "tall viewport", change: func(c *Config) { c.ViewportWidth, c.ViewportHeight = 1280, 2161 }},
 		{name: "negative navigation timeout", change: func(c *Config) { c.NavigationTimeout = -1 }},
 		{name: "negative cleanup timeout", change: func(c *Config) { c.CleanupTimeout = -1 }},
 		{name: "negative max text", change: func(c *Config) { c.MaxTextBytes = -1 }},
@@ -607,6 +612,15 @@ func TestNewValidationAndDefaults(t *testing.T) {
 				t.Fatal("expected validation error")
 			}
 		})
+	}
+
+	for _, size := range [][2]int32{{320, 240}, {3840, 2160}} {
+		if _, err := New(Config{
+			API: &fakeAgentCoreAPI{}, Region: "us-east-1", Credentials: testCreds(),
+			ViewportWidth: size[0], ViewportHeight: size[1],
+		}); err != nil {
+			t.Errorf("valid viewport %v rejected: %v", size, err)
+		}
 	}
 
 	tl, err := New(Config{API: &fakeAgentCoreAPI{}, Region: " us-east-1 ", Credentials: testCreds()})
@@ -804,25 +818,46 @@ func TestURLMiddlewareCanReplaceHostPolicy(t *testing.T) {
 
 func TestURLMiddlewareRewriteIsValidatedByNext(t *testing.T) {
 	t.Parallel()
-	rewrite := func(next URLHandler) URLHandler {
-		return func(ctx context.Context, check URLCheck) error {
-			check.URL.Host = "example.com"
-			return next(ctx, check)
-		}
-	}
-	tl, err := New(Config{
-		API:            &fakeAgentCoreAPI{},
-		Region:         "us-east-1",
-		Credentials:    testCreds(),
-		AllowedHosts:   []string{"example.com"},
-		URLMiddlewares: []URLMiddleware{rewrite},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = tl.(*browserTool).checkURL(context.Background(), "https://blocked.test", URLStageNavigate)
-	if err == nil || !strings.Contains(err.Error(), "cannot rewrite URLs") {
-		t.Fatalf("expected rewritten URL rejection, got %v", err)
+	for _, tc := range []struct {
+		name    string
+		rewrite URLMiddleware
+	}{
+		{"host", func(next URLHandler) URLHandler {
+			return func(ctx context.Context, check URLCheck) error {
+				check.URL.Host = "example.com"
+				return next(ctx, check)
+			}
+		}},
+		{"fresh context", func(next URLHandler) URLHandler {
+			return func(_ context.Context, check URLCheck) error {
+				check.URL.Host = "example.com"
+				return next(context.Background(), check)
+			}
+		}},
+		{"stage", func(next URLHandler) URLHandler {
+			return func(ctx context.Context, check URLCheck) error {
+				check.Stage = URLStageRequest
+				return next(ctx, check)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			bt, err := newBrowserTool(Config{
+				API:            &fakeAgentCoreAPI{},
+				Region:         "us-east-1",
+				Credentials:    testCreds(),
+				AllowedHosts:   []string{"example.com"},
+				URLMiddlewares: []URLMiddleware{tc.rewrite},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = bt.checkURL(t.Context(), "https://blocked.test", URLStageNavigate)
+			if err == nil || !strings.Contains(err.Error(), "cannot rewrite") {
+				t.Fatalf("expected rewritten URL rejection, got %v", err)
+			}
+		})
 	}
 }
 

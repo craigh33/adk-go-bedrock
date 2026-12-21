@@ -51,7 +51,9 @@ func NewPage(cfg Config) (tool.Tool, error) {
 //nolint:nonamedreturns // The deferred stop adds any cleanup error to the operation error.
 func (t *browserTool) runPage(ctx agent.Context, args browsePageArgs) (result browsePageResult, err error) {
 	args.URL = strings.TrimSpace(args.URL)
-	if err := t.checkURL(ctx, args.URL, URLStageNavigate); err != nil {
+	pageCtx, cancel := context.WithTimeout(ctx, t.navigationTimeout)
+	defer cancel()
+	if err := t.checkURL(pageCtx, args.URL, URLStageNavigate); err != nil {
 		return browsePageResult{}, err
 	}
 	args.Selector = strings.TrimSpace(args.Selector)
@@ -67,8 +69,6 @@ func (t *browserTool) runPage(ctx agent.Context, args browsePageArgs) (result br
 			return browsePageResult{}, errors.New("artifact service is unavailable")
 		}
 	}
-	pageCtx, cancel := context.WithTimeout(ctx, t.navigationTimeout)
-	defer cancel()
 	var session browserSession
 	started, err := t.startSession(pageCtx, ctx, &session)
 	if err != nil {

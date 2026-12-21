@@ -10,6 +10,10 @@ const (
 	defaultSessionTimeout     = int32(900)
 	minSessionTimeout         = int32(60)
 	maxSessionTimeout         = int32(28_800)
+	minViewportWidth          = 320
+	maxViewportWidth          = 3840
+	minViewportHeight         = 240
+	maxViewportHeight         = 2160
 	defaultNavigationTimeout  = 30 * time.Second
 	defaultCleanupTimeout     = 10 * time.Second
 	defaultMaxTextBytes       = 64 << 10
@@ -51,6 +55,9 @@ const (
 	cdpKeyReturnByValue    = "returnByValue"
 	cdpEventRequestPaused  = "Fetch.requestPaused"
 	cdpEventAuthRequired   = "Fetch.authRequired"
+	cdpEventFrameNavigated = "Page.frameNavigated"
+	cdpEventSameDocument   = "Page.navigatedWithinDocument"
+	cdpEventLifecycle      = "Page.lifecycleEvent"
 	schemeHTTP             = "http"
 	schemeHTTPS            = "https"
 	schemeData             = "data"

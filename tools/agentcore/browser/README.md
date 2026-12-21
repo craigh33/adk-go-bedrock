@@ -61,14 +61,14 @@ Zero values select the defaults below unless noted otherwise. Negative timeouts 
 | --- | --- | --- |
 | `BrowserIdentifier` | `aws.browser.v1` | AgentCore browser resource identifier. |
 | `SessionTimeoutSeconds` | `900` | AgentCore session lifetime, from 60 through 28,800 seconds. |
-| `ViewportWidth`, `ViewportHeight` | AgentCore default | Optional viewport dimensions; set both together. |
+| `ViewportWidth`, `ViewportHeight` | AgentCore default | Set both dimensions together. Width accepts 320–3840 pixels and height accepts 240–2160 pixels. |
 | `AllowedHosts`, `DeniedHosts` | empty | Lexical HTTP(S) host policy; deny rules win. |
 | `AllowUnrestrictedDNS` | `false` | Allow DNS hostnames when `AllowedHosts` is empty. |
 | `RequestMiddlewares` | none | Mutate, fulfill, or block intercepted browser requests. |
 | `URLMiddlewares` | none | Compose or replace URL host policy for navigate, request, current, and final stages. |
 | `Dialer` | `websocket.Dial` | Open the signed automation WebSocket through a custom proxy or transport. |
 | `AuthHandler` | disabled | Answer HTTP authentication challenges with default handling, cancellation, or credentials. |
-| `NavigationTimeout` | `30s` | Overall deadline for a page visit or interactive browser action, including selector waits and artifact saving. |
+| `NavigationTimeout` | `30s` | Deadline for `browse_page`, `navigate`, `extract_text`, and `screenshot`, including URL checks, selector waits and artifact saving. |
 | `CleanupTimeout` | `10s` | Separate stop deadline after a page visit or a failed auto-started interactive navigation. |
 | `MaxTextBytes` | `64 KiB` | Maximum extracted visible text size. |
 | `MaxScreenshotBytes` | `16 MiB` | Maximum decoded screenshot artifact size. |

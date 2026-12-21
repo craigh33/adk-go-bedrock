@@ -1,6 +1,7 @@
 package browser
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -38,14 +39,8 @@ func newBrowserTool(cfg Config) (*browserTool, error) {
 	if cfg.Credentials == nil {
 		return nil, errors.New("credentials provider is required")
 	}
-	browserID := strings.TrimSpace(cfg.BrowserIdentifier)
-	if browserID == "" {
-		browserID = defaultBrowserIdentifier
-	}
-	sessionTimeout := cfg.SessionTimeoutSeconds
-	if sessionTimeout == 0 {
-		sessionTimeout = defaultSessionTimeout
-	}
+	browserID := cmp.Or(strings.TrimSpace(cfg.BrowserIdentifier), defaultBrowserIdentifier)
+	sessionTimeout := cmp.Or(cfg.SessionTimeoutSeconds, defaultSessionTimeout)
 	if sessionTimeout < minSessionTimeout {
 		return nil, fmt.Errorf("SessionTimeoutSeconds cannot be less than %d", minSessionTimeout)
 	}
@@ -55,34 +50,25 @@ func newBrowserTool(cfg Config) (*browserTool, error) {
 	if (cfg.ViewportWidth == 0) != (cfg.ViewportHeight == 0) {
 		return nil, errors.New("ViewportWidth and ViewportHeight must be set together")
 	}
-	if cfg.ViewportWidth < 0 || cfg.ViewportHeight < 0 {
-		return nil, errors.New("viewport dimensions cannot be negative")
+	if cfg.ViewportWidth != 0 && (cfg.ViewportWidth < minViewportWidth || cfg.ViewportWidth > maxViewportWidth) {
+		return nil, fmt.Errorf("ViewportWidth must be between %d and %d", minViewportWidth, maxViewportWidth)
 	}
-	navTimeout := cfg.NavigationTimeout
-	if navTimeout == 0 {
-		navTimeout = defaultNavigationTimeout
+	if cfg.ViewportHeight != 0 && (cfg.ViewportHeight < minViewportHeight || cfg.ViewportHeight > maxViewportHeight) {
+		return nil, fmt.Errorf("ViewportHeight must be between %d and %d", minViewportHeight, maxViewportHeight)
 	}
+	navTimeout := cmp.Or(cfg.NavigationTimeout, defaultNavigationTimeout)
 	if navTimeout < 0 {
 		return nil, errors.New("NavigationTimeout cannot be negative")
 	}
-	cleanupTimeout := cfg.CleanupTimeout
-	if cleanupTimeout == 0 {
-		cleanupTimeout = defaultCleanupTimeout
-	}
+	cleanupTimeout := cmp.Or(cfg.CleanupTimeout, defaultCleanupTimeout)
 	if cleanupTimeout < 0 {
 		return nil, errors.New("CleanupTimeout cannot be negative")
 	}
-	maxText := cfg.MaxTextBytes
-	if maxText == 0 {
-		maxText = defaultMaxTextBytes
-	}
+	maxText := cmp.Or(cfg.MaxTextBytes, defaultMaxTextBytes)
 	if maxText < 0 {
 		return nil, errors.New("MaxTextBytes cannot be negative")
 	}
-	maxScreenshot := cfg.MaxScreenshotBytes
-	if maxScreenshot == 0 {
-		maxScreenshot = defaultMaxScreenshotBytes
-	}
+	maxScreenshot := cmp.Or(cfg.MaxScreenshotBytes, defaultMaxScreenshotBytes)
 	if maxScreenshot < 0 {
 		return nil, errors.New("MaxScreenshotBytes cannot be negative")
 	}
@@ -114,6 +100,8 @@ func newBrowserTool(cfg Config) (*browserTool, error) {
 		allowedHosts:          allowedHosts,
 		deniedHosts:           deniedHosts,
 		allowUnrestrictedDNS:  cfg.AllowUnrestrictedDNS,
+		requestMiddlewares:    slices.Clone(cfg.RequestMiddlewares),
+		urlMiddlewares:        slices.Clone(cfg.URLMiddlewares),
 		dialer:                cfg.Dialer,
 		navigationTimeout:     navTimeout,
 		cleanupTimeout:        cleanupTimeout,
@@ -125,16 +113,12 @@ func newBrowserTool(cfg Config) (*browserTool, error) {
 	if bt.dialer == nil {
 		bt.dialer = defaultWebSocketDialer{}
 	}
-	handler, err := applyRequestMiddleware(bt.handleBrowserRequest, cfg.RequestMiddlewares)
-	if err != nil {
+	if _, err := applyRequestMiddleware(bt.handleBrowserRequest, bt.requestMiddlewares); err != nil {
 		return nil, err
 	}
-	bt.requestHandler = bt.validateRequestAfterMiddleware(handler)
-	urlHandler, err := applyURLMiddleware(bt.handleURLCheck, cfg.URLMiddlewares)
-	if err != nil {
+	if _, err := applyURLMiddleware(bt.handleURLCheck, bt.urlMiddlewares); err != nil {
 		return nil, err
 	}
-	bt.urlHandler = urlHandler
 	if cfg.AuthHandler != nil {
 		bt.authHandler = func(ctx context.Context, challenge AuthChallenge) (AuthResponse, error) {
 			if err := bt.checkURL(ctx, challenge.Request.URL, URLStageRequest); err != nil {

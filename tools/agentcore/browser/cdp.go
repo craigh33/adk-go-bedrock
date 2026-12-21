@@ -77,6 +77,14 @@ type pageMetadata struct {
 	Title string `json:"title"`
 }
 
+type frameNavigated struct {
+	Frame struct {
+		ID       string `json:"id"`
+		LoaderID string `json:"loaderId"`
+		ParentID string `json:"parentId"`
+	} `json:"frame"`
+}
+
 type textResult struct {
 	Text      string `json:"text"`
 	URL       string `json:"url"`
@@ -147,6 +155,8 @@ func (c *cdpConn) navigate(
 			return err
 		}
 	}
+	// Events from the existing document cannot complete this navigation.
+	c.events = nil
 	raw, err := c.call(ctx, "Page.navigate", map[string]any{paramURL: rawURL}, sessionID)
 	if err != nil {
 		return err
@@ -185,8 +195,24 @@ func (c *cdpConn) navigate(
 }
 
 func (c *cdpConn) waitForNavigationLifecycle(ctx context.Context, sessionID, frameID, loaderID, name string) error {
+	committed := false
 	return c.waitForEvent(ctx, name, func(msg cdpMessage) bool {
-		if msg.Method != "Page.lifecycleEvent" || msg.SessionID != sessionID {
+		if msg.SessionID != sessionID {
+			return false
+		}
+		if msg.Method == cdpEventFrameNavigated {
+			var params frameNavigated
+			if json.Unmarshal(msg.Params, &params) == nil && params.Frame.ID == frameID &&
+				params.Frame.ParentID == "" && params.Frame.LoaderID != "" {
+				committed = committed || params.Frame.LoaderID == loaderID
+				if committed {
+					// A client-side redirect can replace the document before its lifecycle completes.
+					loaderID = params.Frame.LoaderID
+				}
+			}
+			return false
+		}
+		if msg.Method != cdpEventLifecycle {
 			return false
 		}
 		var params struct {
@@ -209,17 +235,11 @@ func (c *cdpConn) waitForNavigationCommit(ctx context.Context, sessionID, frameI
 			var params struct {
 				FrameID string `json:"frameId"`
 			}
-			return msg.Method == "Page.navigatedWithinDocument" &&
+			return msg.Method == cdpEventSameDocument &&
 				json.Unmarshal(msg.Params, &params) == nil && params.FrameID == frameID
 		}
-		var params struct {
-			Frame struct {
-				ID       string `json:"id"`
-				LoaderID string `json:"loaderId"`
-				ParentID string `json:"parentId"`
-			} `json:"frame"`
-		}
-		return msg.Method == "Page.frameNavigated" && json.Unmarshal(msg.Params, &params) == nil &&
+		var params frameNavigated
+		return msg.Method == cdpEventFrameNavigated && json.Unmarshal(msg.Params, &params) == nil &&
 			params.Frame.ID == frameID && params.Frame.LoaderID == loaderID && params.Frame.ParentID == ""
 	})
 }
@@ -309,7 +329,8 @@ func (c *cdpConn) extractText(ctx context.Context, selector string, maxBytes int
 const selector = ` + selectorJSON + `;
 const maxBytes = ` + strconv.Itoa(maxBytes) + `;
 const node = selector ? document.querySelector(selector) : document.body;
-let text = node ? (node.innerText || node.textContent || "") : "";
+const visible = node?.checkVisibility({visibilityProperty: true, opacityProperty: true});
+let text = visible ? (node.innerText ?? "") : "";
 const bytes = new TextEncoder().encode(text);
 const truncated = maxBytes > 0 && bytes.length > maxBytes;
 if (truncated) {
@@ -530,13 +551,15 @@ func (c *cdpConn) call(ctx context.Context, method string, params any, sessionID
 }
 
 func (c *cdpConn) waitForEvent(ctx context.Context, name string, matches func(cdpMessage) bool) error {
-	for i, msg := range c.events {
-		if matches(msg) {
-			c.events = append(c.events[:i], c.events[i+1:]...)
-			return nil
-		}
-	}
 	for {
+		// Fetch calls can buffer navigation events while waiting for their replies.
+		for len(c.events) > 0 {
+			event := c.events[0]
+			c.events = c.events[1:]
+			if matches(event) {
+				return nil
+			}
+		}
 		msg, err := c.readMessage(ctx)
 		if err != nil {
 			return fmt.Errorf("wait for %s: %w", name, err)
@@ -546,9 +569,6 @@ func (c *cdpConn) waitForEvent(ctx context.Context, name string, matches func(cd
 				return err
 			}
 			continue
-		}
-		if matches(msg) {
-			return nil
 		}
 		c.bufferMessage(msg)
 	}
@@ -862,7 +882,10 @@ func (c *cdpConn) bufferMessage(msg cdpMessage) {
 		c.responses[msg.ID] = msg
 		return
 	}
-	c.events = append(c.events, msg)
+	switch msg.Method {
+	case cdpEventFrameNavigated, cdpEventSameDocument, cdpEventLifecycle:
+		c.events = append(c.events, msg)
+	}
 }
 
 func (c *cdpConn) takeResponse(id int64) (cdpMessage, bool) {

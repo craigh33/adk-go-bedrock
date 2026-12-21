@@ -133,8 +133,8 @@ func (t *browserTool) startSession(
 	callID := toolCtx.FunctionCallID()
 	if callID != "" {
 		// Keep retries idempotent without reusing the token across conversations.
-		scope := sha256.Sum256(fmt.Appendf(nil, "%q %q %q %q",
-			toolCtx.AppName(), toolCtx.UserID(), toolCtx.SessionID(), t.browserIdentifier))
+		scope := sha256.Sum256(fmt.Appendf(nil, "%q %q %q %q %q",
+			toolCtx.AppName(), toolCtx.UserID(), toolCtx.SessionID(), t.browserIdentifier, callID))
 		callID = fmt.Sprintf("%s-%x", callID, scope)
 	}
 	in := browsermappers.AgentCoreBrowserStartInput(browsermappers.AgentCoreBrowserStartParams{

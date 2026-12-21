@@ -25,10 +25,15 @@ func TestNavigateWaitsForRequestedDocumentLifecycle(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			t.Run("before navigate response", func(t *testing.T) {
-				testNavigationEventWait(t, tc.waitUntil, tc.lifecycle, false, true)
+				testNavigationEventWait(t, tc.waitUntil, navigationEventScript{lifecycle: tc.lifecycle, early: true})
 			})
 			t.Run("after navigate response", func(t *testing.T) {
-				testNavigationEventWait(t, tc.waitUntil, tc.lifecycle, false, false)
+				testNavigationEventWait(t, tc.waitUntil, navigationEventScript{lifecycle: tc.lifecycle})
+			})
+			t.Run("before request continuation response", func(t *testing.T) {
+				testNavigationEventWait(t, tc.waitUntil, navigationEventScript{
+					lifecycle: tc.lifecycle, beforeContinueReply: true,
+				})
 			})
 		})
 	}
@@ -40,19 +45,46 @@ func TestNavigateSameDocumentWaitsForCommit(t *testing.T) {
 		t.Run(string(mode), func(t *testing.T) {
 			t.Parallel()
 			t.Run("before navigate response", func(t *testing.T) {
-				testNavigationEventWait(t, mode, "", true, true)
+				testNavigationEventWait(t, mode, navigationEventScript{sameDocument: true, early: true})
 			})
 			t.Run("after navigate response", func(t *testing.T) {
-				testNavigationEventWait(t, mode, "", true, false)
+				testNavigationEventWait(t, mode, navigationEventScript{sameDocument: true})
+			})
+			t.Run("before request continuation response", func(t *testing.T) {
+				testNavigationEventWait(t, mode, navigationEventScript{sameDocument: true, beforeContinueReply: true})
 			})
 		})
 	}
 }
 
-func testNavigationEventWait(t *testing.T, mode WaitUntil, lifecycle string, sameDocument, early bool) {
+func TestNavigateFollowsClientSideRedirectLifecycle(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		waitUntil WaitUntil
+		lifecycle string
+	}{
+		{waitUntil: WaitUntilLoad, lifecycle: "load"},
+		{waitUntil: WaitUntilDOMContentLoaded, lifecycle: "DOMContentLoaded"},
+	} {
+		t.Run(string(tc.waitUntil), func(t *testing.T) {
+			t.Parallel()
+			t.Run("before navigate response", func(t *testing.T) {
+				testNavigationEventWait(t, tc.waitUntil, navigationEventScript{
+					lifecycle: tc.lifecycle, redirect: true, early: true,
+				})
+			})
+			t.Run("before request continuation response", func(t *testing.T) {
+				testNavigationEventWait(t, tc.waitUntil, navigationEventScript{
+					lifecycle: tc.lifecycle, redirect: true, beforeContinueReply: true,
+				})
+			})
+		})
+	}
+}
+
+func testNavigationEventWait(t *testing.T, mode WaitUntil, script navigationEventScript) {
 	t.Helper()
 	var enabled, requestSeen atomic.Bool
-	script := navigationEventScript{lifecycle: lifecycle, sameDocument: sameDocument, early: early}
 	srv := newNavigationEventTestServer(t, script, &enabled)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
@@ -72,15 +104,17 @@ func testNavigationEventWait(t *testing.T, mode WaitUntil, lifecycle string, sam
 	if mode != WaitUntilNone && !enabled.Load() {
 		t.Error("navigation did not enable scoped lifecycle events")
 	}
-	if !early && !requestSeen.Load() {
+	if !script.early && !requestSeen.Load() {
 		t.Error("navigation accepted an unrelated event before the requested completion")
 	}
 }
 
 type navigationEventScript struct {
-	lifecycle    string
-	sameDocument bool
-	early        bool
+	lifecycle           string
+	sameDocument        bool
+	early               bool
+	redirect            bool
+	beforeContinueReply bool
 }
 
 func (s navigationEventScript) writeEvent(conn *testWSConn, session, frame, loader, name string) {
@@ -93,25 +127,61 @@ func (s navigationEventScript) writeEvent(conn *testWSConn, session, frame, load
 	_ = conn.WriteJSON(map[string]any{"method": method, "sessionId": session, "params": params})
 }
 
+func writeNavigationCommit(conn *testWSConn, session, frame, loader, parent string) {
+	_ = conn.WriteJSON(map[string]any{
+		"method": "Page.frameNavigated", "sessionId": session,
+		"params": map[string]any{
+			"frame": map[string]any{"id": frame, "loaderId": loader, "parentId": parent},
+		},
+	})
+}
+
+func (s navigationEventScript) writeCompletion(conn *testWSConn) {
+	loader := "new-loader"
+	if s.redirect {
+		loader = "redirect-loader"
+	}
+	s.writeEvent(conn, "page-session", "main-frame", loader, s.lifecycle)
+}
+
+func (s navigationEventScript) writeContinuationResponse(conn *testWSConn, requestID int64) {
+	if s.beforeContinueReply {
+		s.writeCompletion(conn)
+	}
+	_ = conn.WriteJSON(map[string]any{"id": requestID, "result": map[string]any{}})
+	if !s.beforeContinueReply {
+		s.writeCompletion(conn)
+	}
+}
+
 func (s navigationEventScript) navigationResult(conn *testWSConn) map[string]any {
 	const sessionID, frameID, loaderID = "page-session", "main-frame", "new-loader"
 	s.writeEvent(conn, "other-session", frameID, loaderID, s.lifecycle)
 	s.writeEvent(conn, sessionID, "child-frame", loaderID, s.lifecycle)
 	result := map[string]any{"frameId": frameID}
 	if !s.sameDocument {
+		writeNavigationCommit(conn, sessionID, frameID, "old-loader", "")
 		s.writeEvent(conn, sessionID, frameID, "old-loader", s.lifecycle)
+		writeNavigationCommit(conn, sessionID, frameID, loaderID, "")
 		s.writeEvent(conn, sessionID, frameID, loaderID, "networkIdle")
 		result["loaderId"] = loaderID
 	}
-	if s.early {
+	if s.redirect {
+		writeNavigationCommit(conn, sessionID, frameID, "redirect-loader", "")
+		writeNavigationCommit(conn, "other-session", frameID, "wrong-loader", "")
+		writeNavigationCommit(conn, sessionID, "child-frame", "wrong-loader", "")
+		writeNavigationCommit(conn, sessionID, frameID, "wrong-loader", "parent-frame")
 		s.writeEvent(conn, sessionID, frameID, loaderID, s.lifecycle)
+	}
+	if s.early {
+		s.writeCompletion(conn)
 	}
 	return result
 }
 
 func newNavigationEventTestServer(t *testing.T, script navigationEventScript, enabled *atomic.Bool) *httptest.Server {
 	t.Helper()
-	const sessionID, frameID, loaderID = "page-session", "main-frame", "new-loader"
+	const sessionID, frameID = "page-session", "main-frame"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := acceptTestWS(w, r)
 		if err != nil {
@@ -134,6 +204,10 @@ func newNavigationEventTestServer(t *testing.T, script navigationEventScript, en
 				// Older unscoped events cannot establish completion of this navigation.
 				_ = conn.WriteJSON(map[string]any{"method": "Page.loadEventFired", "sessionId": sessionID})
 				_ = conn.WriteJSON(map[string]any{"method": "Page.domContentEventFired", "sessionId": sessionID})
+				_ = conn.WriteJSON(map[string]any{
+					"method": "Page.navigatedWithinDocument", "sessionId": sessionID,
+					"params": map[string]any{"frameId": frameID, "url": "https://example.com/#previous"},
+				})
 			case "Page.setLifecycleEventsEnabled":
 				enabled.Store(request.Params["enabled"] == true)
 				// Enabling the domain can report the existing document's lifecycle.
@@ -144,8 +218,7 @@ func newNavigationEventTestServer(t *testing.T, script navigationEventScript, en
 			case "Page.navigate":
 				result = script.navigationResult(conn)
 			case "Fetch.continueRequest":
-				_ = conn.WriteJSON(map[string]any{"id": request.ID, "result": result})
-				script.writeEvent(conn, sessionID, frameID, loaderID, script.lifecycle)
+				script.writeContinuationResponse(conn, request.ID)
 				continue
 			}
 			_ = conn.WriteJSON(map[string]any{"id": request.ID, "result": result})

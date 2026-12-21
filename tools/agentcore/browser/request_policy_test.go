@@ -44,6 +44,19 @@ func TestRequestPolicyValidatesFinalMiddlewareURL(t *testing.T) {
 			wantError:  true,
 		},
 		{
+			name:       "replacement context and request cannot authorize the final URL",
+			initialURL: allowedURL,
+			middleware: func(next RequestHandler) RequestHandler {
+				return func(_ context.Context, request *Request) (*Response, error) {
+					response, err := next(context.Background(), &Request{URL: rewrittenURL})
+					request.URL = deniedURL
+					return response, err
+				}
+			},
+			wantChecks: []string{rewrittenURL, deniedURL},
+			wantError:  true,
+		},
+		{
 			name:       "clone passed to next does not validate the original mutation",
 			initialURL: allowedURL,
 			middleware: func(next RequestHandler) RequestHandler {
@@ -199,11 +212,18 @@ func TestNavigateBlocksRequestRewrittenAfterPolicyCheck(t *testing.T) {
 		},
 	}
 	tl, err := New(Config{
-		API:                api,
-		Region:             "us-east-1",
-		Credentials:        testCreds(),
-		AllowedHosts:       []string{"example.com"},
-		RequestMiddlewares: []RequestMiddleware{rewriteAfterNext("https://blocked.test/page")},
+		API:          api,
+		Region:       "us-east-1",
+		Credentials:  testCreds(),
+		AllowedHosts: []string{"example.com"},
+		RequestMiddlewares: []RequestMiddleware{
+			func(next RequestHandler) RequestHandler {
+				return func(_ context.Context, request *Request) (*Response, error) {
+					return next(context.Background(), request)
+				}
+			},
+			rewriteAfterNext("https://blocked.test/page"),
+		},
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -32,7 +32,9 @@ func (t *browserTool) runNavigate(
 	if err != nil {
 		return nil, err
 	}
-	if err := t.checkURL(ctx, rawURL, URLStageNavigate); err != nil {
+	navCtx, cancel := context.WithTimeout(ctx, t.navigationTimeout)
+	defer cancel()
+	if err := t.checkURL(navCtx, rawURL, URLStageNavigate); err != nil {
 		return nil, err
 	}
 	waitUntil := t.waitUntil
@@ -50,9 +52,6 @@ func (t *browserTool) runNavigate(
 	if err != nil {
 		return nil, err
 	}
-	navCtx, cancel := context.WithTimeout(ctx, t.navigationTimeout)
-	defer cancel()
-
 	current, err := t.currentSession(navCtx, session)
 	if err != nil {
 		return nil, err
@@ -369,15 +368,24 @@ func (t *browserTool) signedWebSocketHeaders(ctx context.Context, endpoint strin
 	return req.Header, nil
 }
 
-type originalURLContextKey struct{}
-
 func (t *browserTool) checkURL(ctx context.Context, raw string, stage URLStage) error {
 	check, err := parseURLCheck(raw, stage)
 	if err != nil {
 		return err
 	}
-	ctx = context.WithValue(ctx, originalURLContextKey{}, check.URL.String())
-	return t.urlHandler(ctx, check)
+	if len(t.urlMiddlewares) == 0 {
+		return t.handleURLCheck(ctx, check)
+	}
+	handler, err := applyURLMiddleware(func(ctx context.Context, candidate URLCheck) error {
+		if candidate != check {
+			return errors.New("URL middleware cannot rewrite URLs or change the URL stage")
+		}
+		return t.handleURLCheck(ctx, check)
+	}, t.urlMiddlewares)
+	if err != nil {
+		return err
+	}
+	return handler(ctx, check)
 }
 
 func parseURLCheck(raw string, stage URLStage) (URLCheck, error) {
@@ -431,13 +439,7 @@ func validateURLStructure(check URLCheck) error {
 	return nil
 }
 
-func (t *browserTool) handleURLCheck(ctx context.Context, check URLCheck) error {
-	if err := validateURLStructure(check); err != nil {
-		return err
-	}
-	if originalURL, ok := ctx.Value(originalURLContextKey{}).(string); ok && check.URL.String() != originalURL {
-		return errors.New("URL middleware cannot rewrite URLs; use request middleware to rewrite browser requests")
-	}
+func (t *browserTool) handleURLCheck(_ context.Context, check URLCheck) error {
 	u := &check.URL
 	if check.Stage == URLStageRequest && (u.Scheme == schemeData || u.Scheme == schemeBlob) {
 		return nil
@@ -460,46 +462,39 @@ func (t *browserTool) handleURLCheck(ctx context.Context, check URLCheck) error 
 	return nil
 }
 
-type requestPolicyContextKey struct{}
-
-type requestPolicyCheck struct {
-	reached      bool
-	validatedURL string
-}
-
-func (t *browserTool) validateRequestAfterMiddleware(handler RequestHandler) RequestHandler {
-	return func(ctx context.Context, request *Request) (*Response, error) {
-		var checked requestPolicyCheck
-		ctx = context.WithValue(ctx, requestPolicyContextKey{}, &checked)
-		response, err := handler(ctx, request)
-		if err != nil || response != nil || !checked.reached {
-			return response, err
-		}
-		if checked.validatedURL == "" || request.URL != checked.validatedURL {
-			if err := t.checkURL(ctx, request.URL, URLStageRequest); err != nil {
-				return nil, err
-			}
-		}
-		return nil, nil
+func (t *browserTool) requestHandler(ctx context.Context, request *Request) (*Response, error) {
+	if len(t.requestMiddlewares) == 0 {
+		return t.handleBrowserRequest(ctx, request)
 	}
+	var reached bool
+	var validatedURL string
+	handler, err := applyRequestMiddleware(func(ctx context.Context, candidate *Request) (*Response, error) {
+		reached = true
+		checkedURL := candidate.URL
+		response, err := t.handleBrowserRequest(ctx, candidate)
+		if err == nil {
+			validatedURL = checkedURL
+		}
+		return response, err
+	}, t.requestMiddlewares)
+	if err != nil {
+		return nil, err
+	}
+	response, err := handler(ctx, request)
+	if err != nil || response != nil || !reached {
+		return response, err
+	}
+	if validatedURL == "" || request.URL != validatedURL {
+		return t.handleBrowserRequest(ctx, request)
+	}
+	return response, nil
 }
 
 func (t *browserTool) handleBrowserRequest(
 	ctx context.Context,
 	request *Request,
 ) (*Response, error) {
-	checked, _ := ctx.Value(requestPolicyContextKey{}).(*requestPolicyCheck)
-	if checked != nil {
-		checked.reached = true
-	}
-	checkedURL := request.URL
-	if err := t.checkURL(ctx, checkedURL, URLStageRequest); err != nil {
-		return nil, err
-	}
-	if checked != nil {
-		checked.validatedURL = checkedURL
-	}
-	return nil, nil //nolint:nilnil // A nil response and error means continue unchanged.
+	return nil, t.checkURL(ctx, request.URL, URLStageRequest)
 }
 
 func normalizeWaitUntil(value WaitUntil) (WaitUntil, error) {

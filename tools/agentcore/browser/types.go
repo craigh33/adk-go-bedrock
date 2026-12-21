@@ -58,7 +58,8 @@ type Response struct {
 type RequestHandler func(context.Context, *Request) (*Response, error)
 
 // RequestMiddleware wraps request handling. Calling next applies the remaining middleware
-// and built-in host policy; middleware may deliberately omit next to replace that behavior.
+// and built-in host policy. Middleware can omit next to replace that behavior.
+// The tool builds the chain at construction and for each request. Keep shared state outside the wrapper.
 type RequestMiddleware func(RequestHandler) RequestHandler
 
 // URLStage identifies where a URL was observed in a browser action.
@@ -81,7 +82,8 @@ type URLCheck struct {
 type URLHandler func(context.Context, URLCheck) error
 
 // URLMiddleware wraps URL policy. Calling next applies the remaining middleware
-// and built-in host policy; omitting next replaces the host policy.
+// and built-in host policy. Omitting next replaces the host policy.
+// The tool builds the chain at construction and for each URL check. Keep shared state outside the wrapper.
 type URLMiddleware func(URLHandler) URLHandler
 
 // WebSocketDialer opens an AgentCore Browser automation stream. DialOptions
@@ -166,8 +168,8 @@ type browserTool struct {
 	allowedHosts          []string
 	deniedHosts           []string
 	allowUnrestrictedDNS  bool
-	requestHandler        RequestHandler
-	urlHandler            URLHandler
+	requestMiddlewares    []RequestMiddleware
+	urlMiddlewares        []URLMiddleware
 	dialer                WebSocketDialer
 	authHandler           AuthHandler
 	navigationTimeout     time.Duration
