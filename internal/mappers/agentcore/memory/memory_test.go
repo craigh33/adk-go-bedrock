@@ -24,18 +24,33 @@ func (testSession) State() session.State        { return nil }
 func (testSession) Events() session.Events      { return nil }
 func (s testSession) LastUpdateTime() time.Time { return s.updatedAt }
 
-func TestResolveIdentityTemplates(t *testing.T) {
+func TestResolveNamespace(t *testing.T) {
 	t.Parallel()
 
-	if got := ResolveActor("{userId}", "app", "u1"); got != "u1" {
-		t.Errorf("ResolveActor() = %q, want u1", got)
-	}
-	if got := ResolveActor("{appName}:{userId}", "app", "u1"); got != "app:u1" {
-		t.Errorf("ResolveActor() = %q, want app:u1", got)
-	}
-	got, err := ResolveNamespace("/{appName}/{actorId}/{userId}", "app", "u1", "actor-1")
-	if err != nil || got != "/app/actor-1/u1" {
-		t.Errorf("ResolveNamespace() = %q, %v", got, err)
+	for _, tc := range []struct {
+		name, template, app, user, want string
+	}{
+		{"placeholders", "/{appName}/{actorId}/{userId}", "app", "u1", "/app/actor-1/u1"},
+		{"wildcard", "/{actorId}/*", "a/b", "u/1", "/actor-1/*"},
+		{"empty user", "/{userId}/", "app", "", ""},
+		{"user wildcard", "/{userId}/", "app", "*", ""},
+		{"user separator", "/{userId}/", "app", "group/member", ""},
+		{"app separator", "/{appName}/", "a/b", "u1", ""},
+		{"actor wildcard", "/{actorId}*", "app", "u1", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := ResolveNamespace(tc.template, tc.app, tc.user, "actor-1")
+			if tc.want == "" {
+				if err == nil {
+					t.Errorf("ResolveNamespace() = %q, want an error", got)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Errorf("ResolveNamespace() = %q, %v, want %q, nil", got, err, tc.want)
+			}
+		})
 	}
 }
 

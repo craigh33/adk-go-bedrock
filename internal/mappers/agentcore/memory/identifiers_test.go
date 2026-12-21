@@ -7,6 +7,20 @@ import (
 	"google.golang.org/adk/v2/session"
 )
 
+func TestResolveActor(t *testing.T) {
+	t.Parallel()
+
+	if got := ResolveActor("{userId}", "app", "u1"); got != "u1" {
+		t.Errorf("ResolveActor() = %q, want u1", got)
+	}
+	if got := ResolveActor("{appName}:{userId}", "app", "u1"); got != "app:u1" {
+		t.Errorf("ResolveActor() = %q, want app:u1", got)
+	}
+	if got := ResolveActor("{userId}", "app", "group/member"); got == "" || strings.Contains(got, "/") {
+		t.Errorf("ResolveActor() = %q, want one namespace segment", got)
+	}
+}
+
 func TestAgentCoreIDLimits(t *testing.T) {
 	t.Parallel()
 

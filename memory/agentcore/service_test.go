@@ -3,12 +3,14 @@ package agentcorememory
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockagentcore"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockagentcore/types"
+	"github.com/google/uuid"
 	"google.golang.org/adk/v2/memory"
 	"google.golang.org/adk/v2/session"
 	"google.golang.org/genai"
@@ -54,6 +56,7 @@ func (f *fakeAPI) RetrieveMemoryRecords(
 }
 
 type seedEvent struct {
+	id          string
 	author      string
 	role        string
 	text        string // "" => content-less event (should be skipped)
@@ -73,6 +76,9 @@ func newSession(t *testing.T, req session.CreateRequest, events []seedEvent) ses
 	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	for i, e := range events {
 		ev := session.NewEvent(ctx, "inv")
+		if e.id != "" {
+			ev.ID = e.id
+		}
 		ev.Author = e.author
 		ev.Timestamp = base.Add(time.Duration(i) * time.Minute)
 		if e.text != "" {
@@ -206,6 +212,47 @@ func assertMetadata(t *testing.T, md map[string]types.MetadataValue, key, want s
 	}
 }
 
+func TestAddSessionToMemory_customEventID(t *testing.T) {
+	t.Parallel()
+
+	const eventID = "event:1"
+	api := &fakeAPI{}
+	svc, err := NewWithAPI(api, "mem-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"first", "second"} {
+		sess := newSession(t, session.CreateRequest{AppName: "app", UserID: "user", SessionID: id}, []seedEvent{
+			{id: eventID, author: "user", role: genai.RoleUser, text: "hello"},
+		})
+		for range 2 {
+			if err := svc.AddSessionToMemory(t.Context(), sess); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	if got := len(api.createInputs); got != 4 {
+		t.Fatalf("CreateEvent calls = %d, want 4", got)
+	}
+	first := aws.ToString(api.createInputs[0].ClientToken)
+	second := aws.ToString(api.createInputs[2].ClientToken)
+	if first == second {
+		t.Errorf("both sessions used client token %q", first)
+	}
+	for i, want := range []string{first, first, second, second} {
+		in := api.createInputs[i]
+		got := aws.ToString(in.ClientToken)
+		if err := uuid.Validate(got); err != nil {
+			t.Errorf("call %d invalid client token %q: %v", i, got, err)
+		}
+		if got != want {
+			t.Errorf("call %d ClientToken = %q, want %q", i, got, want)
+		}
+		assertMetadata(t, in.Metadata, "event_id", eventID)
+	}
+}
+
 func TestAddSessionToMemory_propagatesError(t *testing.T) {
 	t.Parallel()
 	api := &fakeAPI{createErr: errors.New("boom")}
@@ -335,6 +382,93 @@ func TestSearchMemory_namespacePath(t *testing.T) {
 	}
 	if api.retrieveIn.Namespace != nil {
 		t.Errorf("Namespace = %v, want nil", aws.ToString(api.retrieveIn.Namespace))
+	}
+}
+
+func TestSearchMemory_actorID(t *testing.T) {
+	t.Parallel()
+	api := &fakeAPI{}
+	svc, err := NewWithAPI(api, "mem-1", WithNamespacePath("/actors/{actorId}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const userID = "group/member"
+	sess := newSession(t, session.CreateRequest{AppName: "app", UserID: userID}, []seedEvent{
+		{author: "user", role: genai.RoleUser, text: "hello"},
+	})
+	if err := svc.AddSessionToMemory(t.Context(), sess); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(api.createInputs); got != 1 {
+		t.Fatalf("CreateEvent calls = %d, want 1", got)
+	}
+	actorID := aws.ToString(api.createInputs[0].ActorId)
+	if strings.Contains(actorID, "/") {
+		t.Errorf("CreateEvent actor ID %q spans multiple namespace segments", actorID)
+	}
+
+	if _, err := svc.SearchMemory(t.Context(), &memory.SearchRequest{UserID: userID, Query: "q"}); err != nil {
+		t.Fatal(err)
+	}
+	childPath := aws.ToString(api.retrieveIn.NamespacePath)
+	if want := "/actors/" + actorID + "/"; childPath != want {
+		t.Errorf("NamespacePath = %q, want %q", childPath, want)
+	}
+	if _, err := svc.SearchMemory(t.Context(), &memory.SearchRequest{UserID: "group", Query: "q"}); err != nil {
+		t.Fatal(err)
+	}
+	groupPath := aws.ToString(api.retrieveIn.NamespacePath)
+	if groupPath != "/actors/group/" {
+		t.Errorf("NamespacePath = %q, want /actors/group/", groupPath)
+	}
+	if strings.HasPrefix(childPath, groupPath) {
+		t.Errorf("group namespace %q also covers the other actor's namespace %q", groupPath, childPath)
+	}
+}
+
+func TestSearchMemory_invalidNamespace(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		opt  Option
+		req  memory.SearchRequest
+	}{
+		{
+			name: "user wildcard",
+			opt:  WithNamespacePath("/actors/{userId}/"),
+			req:  memory.SearchRequest{UserID: "*"},
+		},
+		{
+			name: "app separator",
+			opt:  WithNamespace("/apps/{appName}/actors/{actorId}/"),
+			req:  memory.SearchRequest{AppName: "group/app", UserID: "user"},
+		},
+		{
+			name: "empty user",
+			opt:  WithNamespacePath("/actors/{userId}/"),
+		},
+		{
+			name: "actor wildcard",
+			opt:  WithNamespacePath("/actors/{actorId}*"),
+			req:  memory.SearchRequest{UserID: "user"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			api := &fakeAPI{}
+			svc, err := NewWithAPI(api, "mem-1", tc.opt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := tc.req
+			req.Query = "q"
+			if _, err := svc.SearchMemory(t.Context(), &req); err == nil {
+				t.Error("SearchMemory accepted an unsafe namespace value")
+			}
+			if api.retrieveIn != nil {
+				t.Error("SearchMemory sent an unsafe namespace to AgentCore")
+			}
+		})
 	}
 }
 
