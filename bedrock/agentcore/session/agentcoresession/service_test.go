@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"sync"
 	"testing"
@@ -18,6 +19,8 @@ import (
 	"google.golang.org/adk/v2/session"
 	"google.golang.org/adk/v2/session/sessiontestsuite"
 	"google.golang.org/genai"
+
+	sessionmappers "github.com/craigh33/adk-go-bedrock/internal/mappers/agentcore/session"
 )
 
 func TestServiceSuite(t *testing.T) {
@@ -31,6 +34,75 @@ func TestServiceSuite(t *testing.T) {
 		}
 		return svc
 	})
+}
+
+func TestGet_ExcludeEvents(t *testing.T) {
+	api := newFakeAPI()
+	svc, err := NewWithAPI(api, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := svc.Create(t.Context(), &session.CreateRequest{AppName: "app", UserID: "user"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = svc.AppendEvent(t.Context(), created.Session, &session.Event{
+		Actions: session.EventActions{StateDelta: map[string]any{"key": "updated"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	api.calls = nil
+	got, err := svc.Get(t.Context(), &session.GetRequest{
+		AppName:       "app",
+		UserID:        "user",
+		SessionID:     created.Session.ID(),
+		ExcludeEvents: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, err := got.Session.State().Get("key"); err != nil || v != "updated" {
+		t.Errorf("state after append = %v, %v, want updated, nil", v, err)
+	}
+	if slices.Contains(api.calls, "ListInvocations") {
+		t.Errorf("unexpected event lookup with ExcludeEvents: %v", api.calls)
+	}
+}
+
+func TestList_Order(t *testing.T) {
+	api := newFakeAPI()
+	svc, err := NewWithAPI(api, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range []struct {
+		id, user  string
+		updatedAt time.Time
+	}{
+		{"a", "user2", api.clock},
+		{"b", "user1", api.clock},
+		{"c", "user1", api.clock},
+		{"d", "user2", api.clock.Add(-time.Second)},
+	} {
+		md, err := sessionmappers.Metadata("app", entry.user, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		api.sessions[entry.id] = &fakeSession{id: entry.id, metadata: md, updatedAt: entry.updatedAt}
+	}
+	got, err := svc.List(t.Context(), &session.ListRequest{AppName: "app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, sess := range got.Sessions {
+		ids = append(ids, sess.ID())
+	}
+	if want := []string{"d", "b", "c", "a"}; !slices.Equal(ids, want) {
+		t.Errorf("session IDs = %v, want %v", ids, want)
+	}
 }
 
 func TestAppendEventStoresFullEventJSON(t *testing.T) {
@@ -390,7 +462,7 @@ func (f *fakeAPI) ListSessions(
 	for id := range f.sessions {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	sort.Slice(ids, func(i, j int) bool { return ids[i] > ids[j] })
 	out := &bedrockagentruntime.ListSessionsOutput{}
 	for _, id := range ids {
 		sess := f.sessions[id]

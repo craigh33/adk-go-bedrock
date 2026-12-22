@@ -2,7 +2,7 @@
 
 Persists ADK artifacts in Amazon S3 via [`artifact/s3`](../../artifact/s3), instead of the in-memory service the other examples use. The program wires the service the same way you would in `runner.Config{ArtifactService: ...}`, then saves an artifact, reloads it, and generates a pre-signed 15-minute GET URL.
 
-Objects are stored one-per-version under `[prefix/]appName/userID/sessionID/fileName/version` (and `.../userID/user/...` for `user:`-scoped filenames), mirroring ADK's upstream GCS artifact service.
+Each version has its own S3 object under `[prefix/]appName/userID/sessionID/fileName/version` (or `.../userID/user/...` for `user:`-scoped filenames). The example loads and signs the version it just saved.
 
 ## Requirements
 
@@ -20,8 +20,8 @@ go run ./examples/bedrock-artifact-s3
 ## Expected output
 
 ```
-saved "greeting.txt" version 1
+saved "greeting.txt" version 0
 loaded: hello from S3-backed artifacts
 pre-signed URL (expires 2026-07-07T16:15:00Z):
-https://my-artifacts-bucket.s3.eu-west-1.amazonaws.com/greeting.txt/1?X-Amz-…
+https://my-artifacts-bucket.s3.eu-west-1.amazonaws.com/adk-artifacts/artifact-s3-example/demo-user/demo-session/greeting.txt/0?X-Amz-…
 ```

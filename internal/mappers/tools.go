@@ -109,14 +109,11 @@ func unsupportedToolVariantsFromGenai(t *genai.Tool) []string {
 }
 
 func functionParametersToToolInputSchema(fd *genai.FunctionDeclaration) (types.ToolInputSchema, error) {
-	if fd.ParametersJsonSchema != nil {
-		schema, err := normalizeSchema(fd.ParametersJsonSchema)
-		if err != nil {
-			return nil, err
-		}
-		return &types.ToolInputSchemaMemberJson{Value: brdoc.NewLazyDocument(schema)}, nil
+	params := fd.ParametersJsonSchema
+	if params == nil && fd.Parameters != nil {
+		params = fd.Parameters
 	}
-	if fd.Parameters == nil {
+	if params == nil {
 		return &types.ToolInputSchemaMemberJson{
 			Value: brdoc.NewLazyDocument(map[string]any{
 				jsonSchemaKeyType: jsonSchemaTypeObject,
@@ -124,16 +121,15 @@ func functionParametersToToolInputSchema(fd *genai.FunctionDeclaration) (types.T
 			}),
 		}, nil
 	}
-	b, err := json.Marshal(fd.Parameters)
+	schema, err := normalizeSchema(params)
 	if err != nil {
 		return nil, err
 	}
-	var m map[string]any
-	if err := json.Unmarshal(b, &m); err != nil {
-		return nil, err
+	// ADK also passes a *genai.Schema in ParametersJsonSchema for set_model_response.
+	if _, ok := params.(*genai.Schema); ok {
+		normalizeSchemaTypes(schema)
 	}
-	normalizeSchemaTypes(m)
-	return &types.ToolInputSchemaMemberJson{Value: brdoc.NewLazyDocument(m)}, nil
+	return &types.ToolInputSchemaMemberJson{Value: brdoc.NewLazyDocument(schema)}, nil
 }
 
 // normalizeSchemaTypes recursively lowercases every "type" field value in a JSON
@@ -144,10 +140,8 @@ func normalizeSchemaTypes(v any) {
 	switch m := v.(type) {
 	case map[string]any:
 		for k, val := range m {
-			if k == jsonSchemaKeyType {
-				if s, ok := val.(string); ok {
-					m[k] = strings.ToLower(s)
-				}
+			if s, ok := val.(string); ok && k == jsonSchemaKeyType {
+				m[k] = strings.ToLower(s)
 			} else {
 				normalizeSchemaTypes(val)
 			}
@@ -159,7 +153,7 @@ func normalizeSchemaTypes(v any) {
 	}
 }
 
-// normalizeSchema turns ParametersJsonSchema into a JSON object map for Bedrock Converse.
+// normalizeSchema turns function parameters into a JSON object map for Bedrock Converse.
 // ADK FunctionTool supplies this field as arbitrary JSON (often a struct or other non-map
 // value after decoding). Bedrock's document layer expects a map[string]any; passing the
 // raw value through can fail or encode incorrectly, so we round-trip through JSON when

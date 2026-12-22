@@ -31,7 +31,7 @@ r, err := runner.New(runner.Config{
 })
 ```
 
-See [`examples/bedrock-artifact-s3`](../../../../examples/bedrock-artifact-s3) for a runnable setup.
+See [`examples/bedrock-artifact-s3`](../../examples/bedrock-artifact-s3) for a runnable setup.
 
 ## Required IAM Actions
 
@@ -44,7 +44,7 @@ The AWS principal needs the following permissions on the bucket:
 
 ## Storage Shape
 
-Artifacts are stored as one S3 object per version. Keys follow the same layout as the upstream GCS implementation:
+Each artifact version occupies one S3 object. The key depends on the artifact's scope.
 
 ```
 [keyPrefix/]<appName>/<userID>/<sessionID>/<fileName>/<version>   # session-scoped
@@ -55,15 +55,17 @@ S3 bucket versioning is not used and is not required.
 
 ## Version Semantics
 
-- **Auto-increment** (default, `SaveRequest.Version == 0`): next version is `max(existing) + 1`.
-- **Explicit version** (`SaveRequest.Version > 0`): written at exactly that version. Writing to an already-existing version returns an error wrapping `fs.ErrExist` — versions are immutable once written.
-- Concurrent saves of the same artifact with auto-increment can race. Use external coordination if strictly monotonic versions are required.
+- `Save` starts at version `0` and then uses the highest stored version plus one. Existing objects keep their version numbers. ADK ignores the deprecated `SaveRequest.Version` field.
+- Omit `Version` or set it to `nil` to load or inspect the latest version. **Deleting with a nil version removes every version.** Use `Version: &saved.Version` to load, inspect, or delete a specific version, including version `0`.
+- If two callers try to save the same version concurrently, S3 rejects the second conditional write. Retry `Save` to get a new version.
 
 ## Pre-signed URLs
 
 `PresignLoad` generates a short-lived S3 GET URL so callers can hand a
 direct-download link to a client without streaming bytes through the
-application layer.
+application layer. Omit both version fields for the latest version. Use
+`ExactVersion: &saved.Version` to sign a specific version, including `0`.
+The legacy integer `Version` field still treats zero as latest.
 
 ```go
 pc := s3.NewPresignClient(s3Client)
@@ -76,7 +78,7 @@ svc, err := s3artifact.NewService(s3Client, s3artifact.Config{
 
 resp, err := svc.PresignLoad(ctx, &s3artifact.PresignLoadRequest{
     AppName: "my-app", UserID: "u1", SessionID: "s1",
-    FileName: "report.pdf",   // Version 0 = latest
+    FileName: "report.pdf",
     TTL:      time.Hour,      // overrides PresignTTL for this request
 })
 // resp.URL   — signed https://… URL
@@ -92,5 +94,4 @@ The credentials embedded in the signed URL belong to the signer at signing time.
 
 ## Limitations
 
-- Concurrent auto-increment saves of the same artifact are not atomic; two concurrent saves may compute the same next version and one will silently win.
 - Listing uses `ListObjectsV2` with a delimiter and requires `s3:ListBucket` on the bucket (not just the prefix).

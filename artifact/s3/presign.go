@@ -9,6 +9,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"google.golang.org/adk/v2/artifact"
 )
 
 const defaultPresignTTL = 15 * time.Minute
@@ -56,33 +57,16 @@ type PresignLoadRequest struct {
 	UserID    string
 	SessionID string
 	FileName  string
-	// Version to sign a URL for. 0 resolves to the latest version.
+	// ExactVersion selects a specific version, including zero. Omit both
+	// version fields to sign the latest version.
+	ExactVersion *int64
+	// Version retains the original convention where zero means latest.
+	//
+	// Deprecated: use ExactVersion to select a version.
 	Version int64
 	// TTL overrides [Config.PresignTTL] for this request.
 	// 0 falls back to Config.PresignTTL, then to 15 minutes.
 	TTL time.Duration
-}
-
-func (r *PresignLoadRequest) validate() error {
-	if r.AppName == "" {
-		return errors.New("AppName is required")
-	}
-	if r.UserID == "" {
-		return errors.New("UserID is required")
-	}
-	if r.FileName == "" {
-		return errors.New("FileName is required")
-	}
-	if r.SessionID == "" {
-		return errors.New("SessionID is required")
-	}
-	if r.Version < 0 {
-		return errors.New("version must be non-negative")
-	}
-	if r.TTL < 0 {
-		return errors.New("TTL must be non-negative")
-	}
-	return nil
 }
 
 // PresignLoadResponse is the output of [Service.PresignLoad].
@@ -95,17 +79,33 @@ type PresignLoadResponse struct {
 	Expires time.Time
 }
 
-// PresignLoad returns a pre-signed GET URL for an artifact. Version 0
-// resolves to the latest version. Requires [Config.Presigner] to be set.
+// PresignLoad returns a pre-signed GET URL for an artifact. It uses the
+// latest version by default and requires [Config.Presigner] to be set.
 func (s *Service) PresignLoad(ctx context.Context, req *PresignLoadRequest) (*PresignLoadResponse, error) {
 	if s.cfg.Presigner == nil {
 		return nil, errors.New("s3artifact: Presigner not configured in Config")
 	}
-	if err := req.validate(); err != nil {
+	if req.TTL < 0 {
+		return nil, errors.New("TTL must be non-negative")
+	}
+	load := artifact.LoadRequest{
+		AppName: req.AppName, UserID: req.UserID, SessionID: req.SessionID, FileName: req.FileName,
+		Version: req.ExactVersion,
+	}
+	if req.Version != 0 {
+		if load.Version != nil {
+			return nil, errors.New("cannot set both Version and ExactVersion")
+		}
+		load.Version = &req.Version
+	}
+	if load.Version != nil && *load.Version < 0 {
+		return nil, errors.New("version must be non-negative")
+	}
+	if err := load.Validate(); err != nil {
 		return nil, fmt.Errorf("request validation failed: %w", err)
 	}
 
-	version, err := s.resolveVersion(ctx, req.AppName, req.UserID, req.SessionID, req.FileName, req.Version)
+	version, err := s.resolveVersion(ctx, req.AppName, req.UserID, req.SessionID, req.FileName, load.Version)
 	if err != nil {
 		return nil, err
 	}
@@ -113,8 +113,8 @@ func (s *Service) PresignLoad(ctx context.Context, req *PresignLoadRequest) (*Pr
 	// resolveVersion returns an explicit version as-is without an S3 probe.
 	// Verify the object exists so callers get fs.ErrNotExist rather than a
 	// signed URL that returns 404 on use.
-	if req.Version != 0 {
-		key := s.objectKey(req.AppName, req.UserID, req.SessionID, req.FileName, version)
+	key := s.objectKey(req.AppName, req.UserID, req.SessionID, req.FileName, version)
+	if load.Version != nil {
 		if _, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{
 			Bucket: aws.String(s.cfg.Bucket),
 			Key:    aws.String(key),
@@ -134,7 +134,6 @@ func (s *Service) PresignLoad(ctx context.Context, req *PresignLoadRequest) (*Pr
 		ttl = defaultPresignTTL
 	}
 
-	key := s.objectKey(req.AppName, req.UserID, req.SessionID, req.FileName, version)
 	url, err := s.cfg.Presigner.PresignGetObject(ctx, s.cfg.Bucket, key, ttl)
 	if err != nil {
 		return nil, fmt.Errorf("failed to presign s3://%s/%s: %w", s.cfg.Bucket, key, err)

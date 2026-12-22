@@ -63,6 +63,8 @@ Your agent still needs the usual model invocation permissions, such as `bedrock:
 
 The adapter stores ADK app name, user ID, schema version, and current session state in AgentCore session metadata. It stores each non-partial ADK event as a JSON text payload in an invocation step, preserving the full ADK event.
 
+Set `session.GetRequest.ExcludeEvents` to `true` to read the session and shared state from metadata without fetching invocation steps. This skips both the `After` and `NumRecentEvents` filters and returns an empty event list.
+
 ## Limitations
 
 - AgentCore session APIs assign session IDs; caller-provided ADK session IDs are rejected.

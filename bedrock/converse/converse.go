@@ -252,6 +252,12 @@ func (m *Model) Name() string {
 	return m.modelID
 }
 
+// Capabilities lets ADK use its structured output tool when an agent also
+// has tools. The Converse mapper does not send a native response schema.
+func (m *Model) Capabilities() model.Capabilities {
+	return model.Capabilities{}
+}
+
 // GenerateContent calls Bedrock Converse or ConverseStream.
 func (m *Model) GenerateContent(
 	ctx context.Context,

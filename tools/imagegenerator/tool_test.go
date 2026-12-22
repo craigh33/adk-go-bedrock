@@ -61,7 +61,7 @@ func (f *fakeArtifacts) Load(context.Context, string) (*artifact.LoadResponse, e
 	return nil, errors.New("not implemented")
 }
 
-func (f *fakeArtifacts) LoadVersion(context.Context, string, int) (*artifact.LoadResponse, error) {
+func (f *fakeArtifacts) LoadVersion(context.Context, string, *int64) (*artifact.LoadResponse, error) {
 	return nil, errors.New("not implemented")
 }
 
@@ -215,6 +215,9 @@ func TestRun_Success(t *testing.T) {
 	}
 	if result["file_name"] != "sunset.png" {
 		t.Errorf("file_name = %v", result["file_name"])
+	}
+	if result["version"] != int64(1) {
+		t.Errorf("version = %v, want 1", result["version"])
 	}
 	if arts.savedName != "sunset.png" {
 		t.Errorf("artifact saved as %q", arts.savedName)

@@ -1,8 +1,7 @@
 // Package s3artifact provides an Amazon S3 implementation of ADK's
 // [artifact.Service].
 //
-// Artifacts are stored as one S3 object per version, mirroring ADK's
-// gcsartifact layout: an object key of
+// Artifacts are stored as one S3 object per version. The key is
 //
 //	[keyPrefix/]appName/userID/sessionID/fileName/version
 //
@@ -10,14 +9,8 @@
 //
 //	[keyPrefix/]appName/userID/user/fileName/version
 //
-// for filenames with the "user:" namespace prefix. Versions are ADK's
-// explicit int64 versions (a new object per version) — S3 bucket versioning
-// is not required and is not consulted.
-//
-// Like the upstream GCS implementation, Save computes the next version by
-// listing existing versions and writing max+1; concurrent saves of the same
-// artifact can race. Use external coordination if you need strictly
-// monotonic versions under concurrency.
+// for filenames with the "user:" namespace prefix. Version numbers start
+// at zero and are independent of S3 bucket versioning.
 package s3artifact
 
 import (
@@ -106,16 +99,22 @@ func NewService(client Client, cfg Config) (*Service, error) {
 	return &Service{client: client, cfg: cfg}, nil
 }
 
-// Save implements [artifact.Service]. Note the version race documented on the
-// package: the next version is max(existing)+1 from a list call.
+// Save writes the next version of an artifact. If a concurrent writer claims
+// the same version first, the conditional write fails and the caller can retry.
 func (s *Service) Save(ctx context.Context, req *artifact.SaveRequest) (*artifact.SaveResponse, error) {
 	if err := req.Validate(); err != nil {
 		return nil, fmt.Errorf("request validation failed: %w", err)
 	}
 
-	nextVersion, err := s.nextSaveVersion(ctx, req)
+	existing, err := s.versions(ctx, &artifact.VersionsRequest{
+		AppName: req.AppName, UserID: req.UserID, SessionID: req.SessionID, FileName: req.FileName,
+	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to list artifact versions: %w", err)
+	}
+	var nextVersion int64
+	if n := len(existing.Versions); n > 0 {
+		nextVersion = existing.Versions[n-1] + 1
 	}
 
 	data, contentType := partPayload(req.Part)
@@ -124,6 +123,7 @@ func (s *Service) Save(ctx context.Context, req *artifact.SaveRequest) (*artifac
 		Key:         aws.String(s.objectKey(req.AppName, req.UserID, req.SessionID, req.FileName, nextVersion)),
 		Body:        bytes.NewReader(data),
 		ContentType: aws.String(contentType),
+		IfNoneMatch: aws.String("*"),
 	}
 	if s.cfg.SSEKMSKeyID != "" {
 		put.ServerSideEncryption = types.ServerSideEncryptionAwsKms
@@ -133,39 +133,6 @@ func (s *Service) Save(ctx context.Context, req *artifact.SaveRequest) (*artifac
 		return nil, fmt.Errorf("failed to write artifact to S3: %w", err)
 	}
 	return &artifact.SaveResponse{Version: nextVersion}, nil
-}
-
-// nextSaveVersion resolves the version to write. For auto-increment
-// (req.Version==0) it returns max(existing)+1. For an explicit version it
-// guards immutability via a HeadObject probe and returns [fs.ErrExist] if the
-// object is already present.
-func (s *Service) nextSaveVersion(ctx context.Context, req *artifact.SaveRequest) (int64, error) {
-	if req.Version == 0 {
-		existing, err := s.versions(ctx, &artifact.VersionsRequest{
-			AppName: req.AppName, UserID: req.UserID, SessionID: req.SessionID, FileName: req.FileName,
-		})
-		if err != nil {
-			return 0, fmt.Errorf("failed to list artifact versions: %w", err)
-		}
-		if len(existing.Versions) > 0 {
-			return slices.Max(existing.Versions) + 1, nil
-		}
-		return 1, nil
-	}
-	// Explicit version: enforce immutability — refuse to overwrite an existing
-	// object so callers can't silently clobber stored data.
-	key := s.objectKey(req.AppName, req.UserID, req.SessionID, req.FileName, req.Version)
-	_, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{
-		Bucket: aws.String(s.cfg.Bucket),
-		Key:    aws.String(key),
-	})
-	if err == nil {
-		return 0, fmt.Errorf("artifact %q version %d already exists: %w", req.FileName, req.Version, fs.ErrExist)
-	}
-	if !isNotFound(err) {
-		return 0, fmt.Errorf("failed to check artifact %q version %d: %w", req.FileName, req.Version, err)
-	}
-	return req.Version, nil
 }
 
 // partPayload extracts bytes + MIME type from a genai.Part the way ADK's
@@ -178,7 +145,7 @@ func partPayload(part *genai.Part) ([]byte, string) {
 	return []byte(part.Text), mimeTypePlain
 }
 
-// Load implements [artifact.Service]. Version 0 loads the latest version.
+// Load retrieves the latest version when the request omits Version.
 func (s *Service) Load(ctx context.Context, req *artifact.LoadRequest) (_ *artifact.LoadResponse, err error) {
 	if err := req.Validate(); err != nil {
 		return nil, fmt.Errorf("request validation failed: %w", err)
@@ -212,8 +179,7 @@ func (s *Service) Load(ctx context.Context, req *artifact.LoadRequest) (_ *artif
 	return &artifact.LoadResponse{Part: genai.NewPartFromBytes(data, aws.ToString(out.ContentType))}, nil
 }
 
-// Delete implements [artifact.Service]. Version 0 deletes every version;
-// deleting a specific version exposes the previous one as latest.
+// Delete removes a specific version, or all versions when Version is nil.
 func (s *Service) Delete(ctx context.Context, req *artifact.DeleteRequest) error {
 	if err := req.Validate(); err != nil {
 		return fmt.Errorf("request validation failed: %w", err)
@@ -230,8 +196,8 @@ func (s *Service) Delete(ctx context.Context, req *artifact.DeleteRequest) error
 		return nil
 	}
 
-	if req.Version != 0 {
-		return deleteVersion(req.Version)
+	if req.Version != nil {
+		return deleteVersion(*req.Version)
 	}
 
 	existing, err := s.versions(ctx, &artifact.VersionsRequest{
@@ -311,8 +277,7 @@ func (s *Service) versions(ctx context.Context, req *artifact.VersionsRequest) (
 	return &artifact.VersionsResponse{Versions: versions}, nil
 }
 
-// GetArtifactVersion implements [artifact.Service]. Version 0 resolves to the
-// latest version.
+// GetArtifactVersion returns metadata for the latest version when Version is nil.
 func (s *Service) GetArtifactVersion(
 	ctx context.Context,
 	req *artifact.GetArtifactVersionRequest,
@@ -358,25 +323,22 @@ func (s *Service) GetArtifactVersion(
 	}, nil
 }
 
-// resolveVersion returns the given version, or the latest when it is 0.
+// resolveVersion returns the given version, or the latest when it is nil.
 func (s *Service) resolveVersion(
 	ctx context.Context,
 	appName, userID, sessionID, fileName string,
-	version int64,
+	version *int64,
 ) (int64, error) {
-	if version != 0 {
-		return version, nil
+	if version != nil {
+		return *version, nil
 	}
-	resp, err := s.versions(ctx, &artifact.VersionsRequest{
+	resp, err := s.Versions(ctx, &artifact.VersionsRequest{
 		AppName: appName, UserID: userID, SessionID: sessionID, FileName: fileName,
 	})
 	if err != nil {
-		return 0, fmt.Errorf("failed to list artifact versions: %w", err)
+		return 0, err
 	}
-	if len(resp.Versions) == 0 {
-		return 0, fmt.Errorf("artifact not found: %w", fs.ErrNotExist)
-	}
-	return slices.Max(resp.Versions), nil
+	return resp.Versions[len(resp.Versions)-1], nil
 }
 
 // eachKey calls fn with every object key under prefix, following list

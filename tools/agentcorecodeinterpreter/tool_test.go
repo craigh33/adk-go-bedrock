@@ -131,7 +131,6 @@ type fakeArtifacts struct {
 	savedNames []string
 	savedParts []*genai.Part
 	saveErr    error
-	version    int64
 }
 
 func (f *fakeArtifacts) Save(_ context.Context, name string, data *genai.Part) (*artifact.SaveResponse, error) {
@@ -140,10 +139,7 @@ func (f *fakeArtifacts) Save(_ context.Context, name string, data *genai.Part) (
 	if f.saveErr != nil {
 		return nil, f.saveErr
 	}
-	if f.version == 0 {
-		f.version = 1
-	}
-	return &artifact.SaveResponse{Version: f.version}, nil
+	return &artifact.SaveResponse{Version: 0}, nil
 }
 
 func (f *fakeArtifacts) List(context.Context) (*artifact.ListResponse, error) {
@@ -157,7 +153,7 @@ func (f *fakeArtifacts) Load(context.Context, string) (*artifact.LoadResponse, e
 	return &artifact.LoadResponse{Part: f.loadPart}, nil
 }
 
-func (f *fakeArtifacts) LoadVersion(context.Context, string, int) (*artifact.LoadResponse, error) {
+func (f *fakeArtifacts) LoadVersion(context.Context, string, *int64) (*artifact.LoadResponse, error) {
 	return nil, errors.New("not implemented")
 }
 
@@ -326,7 +322,8 @@ func TestRunSuccessWithArtifacts(t *testing.T) {
 		t.Fatalf("result = %+v", result)
 	}
 	savedResult, ok := result["artifacts"].([]map[string]any)
-	if !ok || len(savedResult) != 1 || savedResult[0]["path"] != "summary.txt" {
+	if !ok || len(savedResult) != 1 || savedResult[0]["path"] != "summary.txt" ||
+		savedResult[0]["version"] != int64(0) {
 		t.Fatalf("artifact result = %+v", result["artifacts"])
 	}
 	if len(arts.savedNames) != 1 ||

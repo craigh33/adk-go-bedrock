@@ -83,6 +83,17 @@ func fakeTextOutput(text string) *bedrockruntime.ConverseOutput {
 	}
 }
 
+func TestModel_Capabilities(t *testing.T) {
+	t.Parallel()
+	m, err := NewWithAPI("mid", &fakeAPI{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Capabilities().AcceptsOutputSchemaAndTools {
+		t.Fatal("expected ADK to use its structured output tool")
+	}
+}
+
 func TestConverse_GenerateContent_unary(t *testing.T) {
 	t.Parallel()
 	api := &fakeAPI{

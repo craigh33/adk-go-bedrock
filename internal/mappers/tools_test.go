@@ -346,6 +346,39 @@ func TestNormalizeSchema_UnmarshalableJSONReturnsError(t *testing.T) {
 	}
 }
 
+func TestFunctionParametersToToolInputSchema_OutputSchema(t *testing.T) {
+	t.Parallel()
+	// ADK supplies the output schema through ParametersJsonSchema on its response tool.
+	fd := &genai.FunctionDeclaration{
+		Name: "set_model_response",
+		ParametersJsonSchema: &genai.Schema{
+			Type: genai.TypeObject,
+			Properties: map[string]*genai.Schema{
+				"type": {Type: genai.TypeString},
+			},
+		},
+	}
+	schema, err := functionParametersToToolInputSchema(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	member, ok := schema.(*types.ToolInputSchemaMemberJson)
+	if !ok {
+		t.Fatalf("got %T", schema)
+	}
+	raw, err := member.Value.MarshalSmithyDocument()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got genai.Schema
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Type != "object" || got.Properties["type"] == nil || got.Properties["type"].Type != "string" {
+		t.Fatalf("expected lowercase JSON Schema types, got %s", raw)
+	}
+}
+
 func TestFunctionParametersToToolInputSchema_ParametersJsonSchemaStruct(t *testing.T) {
 	t.Parallel()
 	type item struct {
