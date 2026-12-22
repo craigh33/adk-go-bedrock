@@ -83,7 +83,7 @@ func TestPresignLoad_SpecificVersion(t *testing.T) {
 	saveText(t, svc, "report.txt", "v2")
 
 	first, err := svc.PresignLoad(t.Context(), &PresignLoadRequest{
-		AppName: "app", UserID: "u1", SessionID: "s1", FileName: "report.txt", ExactVersion: aws.Int64(0),
+		AppName: "app", UserID: "u1", SessionID: "s1", FileName: "report.txt", Version: aws.Int64(0),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -93,26 +93,13 @@ func TestPresignLoad_SpecificVersion(t *testing.T) {
 	}
 
 	resp, err := svc.PresignLoad(t.Context(), &PresignLoadRequest{
-		AppName: "app", UserID: "u1", SessionID: "s1", FileName: "report.txt", Version: 1,
+		AppName: "app", UserID: "u1", SessionID: "s1", FileName: "report.txt", Version: aws.Int64(1),
 	})
 	if err != nil {
 		t.Fatalf("PresignLoad v1: %v", err)
 	}
 	if resp.Version != 1 || !strings.HasSuffix(presigner.calls[1].key, "/1") {
 		t.Fatalf("expected version 1, got %+v", resp)
-	}
-}
-
-func TestPresignLoad_ConflictingVersions(t *testing.T) {
-	svc := newTestService(t, newFakeS3(), Config{Bucket: "b", Presigner: &fakePresigner{}})
-	saveText(t, svc, "report.txt", "one")
-	saveText(t, svc, "report.txt", "two")
-	_, err := svc.PresignLoad(t.Context(), &PresignLoadRequest{
-		AppName: "app", UserID: "u1", SessionID: "s1", FileName: "report.txt",
-		Version: 1, ExactVersion: aws.Int64(0),
-	})
-	if err == nil {
-		t.Fatal("expected conflicting versions to be rejected")
 	}
 }
 
@@ -213,10 +200,10 @@ func TestPresignLoadNegativeVersionErrors(t *testing.T) {
 	svc := newTestService(t, newFakeS3(), Config{Bucket: "b", Presigner: presigner})
 	_, err := svc.PresignLoad(context.Background(), &PresignLoadRequest{
 		AppName: "app", UserID: "u1", SessionID: "s1", FileName: "report.txt",
-		Version: -1,
+		Version: aws.Int64(-1),
 	})
-	if err == nil {
-		t.Fatal("want error for negative Version")
+	if err == nil || !strings.Contains(err.Error(), "version must be non-negative") {
+		t.Fatalf("want negative version error, got %v", err)
 	}
 }
 
@@ -253,11 +240,11 @@ func TestPresignLoadSpecificVersionMissingErrors(t *testing.T) {
 	fake := newFakeS3()
 	presigner := &fakePresigner{}
 	svc := newTestService(t, fake, Config{Bucket: "b", Presigner: presigner})
-	saveText(t, svc, "report.txt", "v1")
+	saveText(t, svc, "report.txt", "v0")
 
 	_, err := svc.PresignLoad(context.Background(), &PresignLoadRequest{
 		AppName: "app", UserID: "u1", SessionID: "s1", FileName: "report.txt",
-		Version: 99,
+		Version: aws.Int64(99),
 	})
 	if !isFSNotExist(err) {
 		t.Fatalf("want fs.ErrNotExist for non-existent version, got %v", err)
@@ -286,7 +273,7 @@ func TestPresignLoadErrorsWhenArtifactNotFoundExplicitVersion(t *testing.T) {
 	presigner := &fakePresigner{}
 	svc := newTestService(t, newFakeS3(), Config{Bucket: "b", Presigner: presigner})
 	_, err := svc.PresignLoad(context.Background(), &PresignLoadRequest{
-		AppName: "app", UserID: "u1", SessionID: "s1", FileName: "nope.txt", Version: 1,
+		AppName: "app", UserID: "u1", SessionID: "s1", FileName: "nope.txt", Version: aws.Int64(0),
 	})
 	if !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("want fs.ErrNotExist for missing specific version, got %v", err)

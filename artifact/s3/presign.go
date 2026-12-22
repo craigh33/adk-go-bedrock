@@ -57,13 +57,8 @@ type PresignLoadRequest struct {
 	UserID    string
 	SessionID string
 	FileName  string
-	// ExactVersion selects a specific version, including zero. Omit both
-	// version fields to sign the latest version.
-	ExactVersion *int64
-	// Version retains the original convention where zero means latest.
-	//
-	// Deprecated: use ExactVersion to select a version.
-	Version int64
+	// Version selects a specific version, including zero. Nil selects the latest.
+	Version *int64
 	// TTL overrides [Config.PresignTTL] for this request.
 	// 0 falls back to Config.PresignTTL, then to 15 minutes.
 	TTL time.Duration
@@ -90,13 +85,7 @@ func (s *Service) PresignLoad(ctx context.Context, req *PresignLoadRequest) (*Pr
 	}
 	load := artifact.LoadRequest{
 		AppName: req.AppName, UserID: req.UserID, SessionID: req.SessionID, FileName: req.FileName,
-		Version: req.ExactVersion,
-	}
-	if req.Version != 0 {
-		if load.Version != nil {
-			return nil, errors.New("cannot set both Version and ExactVersion")
-		}
-		load.Version = &req.Version
+		Version: req.Version,
 	}
 	if load.Version != nil && *load.Version < 0 {
 		return nil, errors.New("version must be non-negative")

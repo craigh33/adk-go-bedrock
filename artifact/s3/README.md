@@ -57,15 +57,15 @@ S3 bucket versioning is not used and is not required.
 
 - `Save` starts at version `0` and then uses the highest stored version plus one. Existing objects keep their version numbers. ADK ignores the deprecated `SaveRequest.Version` field.
 - Omit `Version` or set it to `nil` to load or inspect the latest version. **Deleting with a nil version removes every version.** Use `Version: &saved.Version` to load, inspect, or delete a specific version, including version `0`.
-- If two callers try to save the same version concurrently, S3 rejects the second conditional write. Retry `Save` to get a new version.
+- When writers compete for the same version, `Save` lists versions again before retrying the conditional write. It waits a random interval between attempts. The maximum wait starts at 10 ms and doubles up to one second. After 16 conflicts, callers can check `errors.Is(err, s3artifact.ErrVersionConflict)` and retry. All writers must use conditional writes to prevent overwrites.
 
 ## Pre-signed URLs
 
 `PresignLoad` generates a short-lived S3 GET URL so callers can hand a
 direct-download link to a client without streaming bytes through the
-application layer. Omit both version fields for the latest version. Use
-`ExactVersion: &saved.Version` to sign a specific version, including `0`.
-The legacy integer `Version` field still treats zero as latest.
+application layer. `PresignLoadRequest.Version` now takes an `*int64`.
+Omit it or set it to `nil` for the latest version. Use `Version: &saved.Version`
+to sign a specific version, including `0`.
 
 ```go
 pc := s3.NewPresignClient(s3Client)

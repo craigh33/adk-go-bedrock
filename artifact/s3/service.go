@@ -21,6 +21,8 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"math"
+	"math/rand/v2"
 	"path"
 	"slices"
 	"sort"
@@ -32,6 +34,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
+	smithytime "github.com/aws/smithy-go/time"
 	"google.golang.org/genai"
 
 	"google.golang.org/adk/v2/artifact"
@@ -85,7 +88,16 @@ type Service struct {
 
 var _ artifact.Service = (*Service)(nil)
 
-const mimeTypePlain = "text/plain"
+const (
+	mimeTypePlain      = "text/plain"
+	maxSaveAttempts    = 16
+	saveRetryBaseDelay = 10 * time.Millisecond
+	saveRetryMaxDelay  = time.Second
+)
+
+// ErrVersionConflict indicates that concurrent writers claimed every version
+// attempted by [Service.Save]. Callers can retry the save.
+var ErrVersionConflict = errors.New("artifact version conflict")
 
 // NewService returns an S3-backed [artifact.Service] using the given client
 // (typically *s3.Client from your configured AWS SDK).
@@ -99,40 +111,74 @@ func NewService(client Client, cfg Config) (*Service, error) {
 	return &Service{client: client, cfg: cfg}, nil
 }
 
-// Save writes the next version of an artifact. If a concurrent writer claims
-// the same version first, the conditional write fails and the caller can retry.
+// Save writes the next version of an artifact. It retries conditional write
+// conflicts and returns an error wrapping [ErrVersionConflict] after 16 attempts.
 func (s *Service) Save(ctx context.Context, req *artifact.SaveRequest) (*artifact.SaveResponse, error) {
 	if err := req.Validate(); err != nil {
 		return nil, fmt.Errorf("request validation failed: %w", err)
 	}
 
+	data, contentType := partPayload(req.Part)
+	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		nextVersion, err := s.nextSaveVersion(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+
+		put := &s3.PutObjectInput{
+			Bucket:      aws.String(s.cfg.Bucket),
+			Key:         aws.String(s.objectKey(req.AppName, req.UserID, req.SessionID, req.FileName, nextVersion)),
+			Body:        bytes.NewReader(data),
+			ContentType: aws.String(contentType),
+			IfNoneMatch: aws.String("*"),
+		}
+		if s.cfg.SSEKMSKeyID != "" {
+			put.ServerSideEncryption = types.ServerSideEncryptionAwsKms
+			put.SSEKMSKeyId = aws.String(s.cfg.SSEKMSKeyID)
+		}
+		_, err = s.client.PutObject(ctx, put)
+		if err == nil {
+			return &artifact.SaveResponse{Version: nextVersion}, nil
+		}
+		if !isVersionConflict(err) {
+			return nil, fmt.Errorf("failed to write artifact to S3: %w", err)
+		}
+		if attempt == maxSaveAttempts {
+			return nil, fmt.Errorf("%w after %d attempts: %w", ErrVersionConflict, attempt, err)
+		}
+
+		limit := min(saveRetryBaseDelay<<(attempt-1), saveRetryMaxDelay)
+		//nolint:gosec // G404: jitter only spaces out competing writes.
+		delay := time.Duration(rand.Int64N(int64(limit) + 1))
+		if err := smithytime.SleepWithContext(ctx, delay); err != nil {
+			return nil, err
+		}
+	}
+}
+
+func (s *Service) nextSaveVersion(ctx context.Context, req *artifact.SaveRequest) (int64, error) {
 	existing, err := s.versions(ctx, &artifact.VersionsRequest{
 		AppName: req.AppName, UserID: req.UserID, SessionID: req.SessionID, FileName: req.FileName,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to list artifact versions: %w", err)
+		return 0, fmt.Errorf("failed to list artifact versions: %w", err)
 	}
-	var nextVersion int64
-	if n := len(existing.Versions); n > 0 {
-		nextVersion = existing.Versions[n-1] + 1
+	if len(existing.Versions) == 0 {
+		return 0, nil
 	}
+	latest := existing.Versions[len(existing.Versions)-1]
+	if latest == math.MaxInt64 {
+		return 0, errors.New("artifact has reached the maximum version number")
+	}
+	return latest + 1, nil
+}
 
-	data, contentType := partPayload(req.Part)
-	put := &s3.PutObjectInput{
-		Bucket:      aws.String(s.cfg.Bucket),
-		Key:         aws.String(s.objectKey(req.AppName, req.UserID, req.SessionID, req.FileName, nextVersion)),
-		Body:        bytes.NewReader(data),
-		ContentType: aws.String(contentType),
-		IfNoneMatch: aws.String("*"),
-	}
-	if s.cfg.SSEKMSKeyID != "" {
-		put.ServerSideEncryption = types.ServerSideEncryptionAwsKms
-		put.SSEKMSKeyId = aws.String(s.cfg.SSEKMSKeyID)
-	}
-	if _, err := s.client.PutObject(ctx, put); err != nil {
-		return nil, fmt.Errorf("failed to write artifact to S3: %w", err)
-	}
-	return &artifact.SaveResponse{Version: nextVersion}, nil
+func isVersionConflict(err error) bool {
+	apiErr, ok := errors.AsType[smithy.APIError](err)
+	return ok && (apiErr.ErrorCode() == "PreconditionFailed" || apiErr.ErrorCode() == "ConditionalRequestConflict")
 }
 
 // partPayload extracts bytes + MIME type from a genai.Part the way ADK's
