@@ -2,6 +2,8 @@
 package mappers
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path"
@@ -12,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	brdoc "github.com/aws/aws-sdk-go-v2/service/bedrockruntime/document"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
+	smithydocjson "github.com/aws/smithy-go/document/json"
 	"google.golang.org/adk/v2/model"
 	"google.golang.org/genai"
 )
@@ -765,11 +768,33 @@ func functionResponseToToolResult(fr *genai.FunctionResponse) (types.ContentBloc
 	if id == "" {
 		id = "call_" + fr.Name
 	}
+	// The SDK drops document encoding errors when writing the request.
+	// Fall back to JSON for unsupported types such as memory.Entry's time.Time.
+	doc := brdoc.NewLazyDocument(fr.Response)
+	if _, err := doc.MarshalSmithyDocument(); err != nil {
+		data, err := json.Marshal(fr.Response)
+		if err != nil {
+			return nil, fmt.Errorf("marshal function response %q: %w", fr.Name, err)
+		}
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.UseNumber()
+		var jsonValue any
+		if err := decoder.Decode(&jsonValue); err != nil {
+			return nil, fmt.Errorf("decode function response %q: %w", fr.Name, err)
+		}
+		// Convert json.Number to Smithy numbers without losing precision.
+		var documentValue any
+		if err := smithydocjson.NewDecoder().DecodeJSONInterface(jsonValue, &documentValue); err != nil {
+			return nil, fmt.Errorf("convert function response %q to document: %w", fr.Name, err)
+		}
+		doc = brdoc.NewLazyDocument(documentValue)
+		if _, err := doc.MarshalSmithyDocument(); err != nil {
+			return nil, fmt.Errorf("encode function response %q: %w", fr.Name, err)
+		}
+	}
 	var jsonContent []types.ToolResultContentBlock
 	if fr.Response != nil {
-		jsonContent = append(jsonContent, &types.ToolResultContentBlockMemberJson{
-			Value: brdoc.NewLazyDocument(fr.Response),
-		})
+		jsonContent = append(jsonContent, &types.ToolResultContentBlockMemberJson{Value: doc})
 	}
 	for _, part := range fr.Parts {
 		block, err := functionResponsePartToToolResultContentBlock(part)
