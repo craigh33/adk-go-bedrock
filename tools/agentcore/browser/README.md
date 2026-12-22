@@ -62,7 +62,7 @@ Zero values select the defaults below unless noted otherwise. Negative timeouts 
 | `BrowserIdentifier` | `aws.browser.v1` | AgentCore browser resource identifier. |
 | `SessionTimeoutSeconds` | `900` | AgentCore session lifetime, from 60 through 28,800 seconds. |
 | `ViewportWidth`, `ViewportHeight` | AgentCore default | Set both dimensions together. Width accepts 320–3840 pixels and height accepts 240–2160 pixels. |
-| `AllowedHosts`, `DeniedHosts` | empty | Lexical HTTP(S) host policy; deny rules win. |
+| `AllowedHosts`, `DeniedHosts` | empty | DNS names include subdomains. IP addresses match exactly. Deny rules win. |
 | `AllowUnrestrictedDNS` | `false` | Allow DNS hostnames when `AllowedHosts` is empty. |
 | `RequestMiddlewares` | none | Mutate, fulfill, or block intercepted browser requests. |
 | `URLMiddlewares` | none | Compose or replace URL host policy for navigate, request, current, and final stages. |

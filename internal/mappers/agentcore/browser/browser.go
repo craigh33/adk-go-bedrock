@@ -192,23 +192,27 @@ func AgentCoreBrowserValidateScreenshotFileName(fileName, format string) error {
 	return errors.New("file_name extension does not match format")
 }
 
-// AgentCoreBrowserNormalizeHosts normalizes host policy entries for suffix matching.
+// AgentCoreBrowserNormalizeHosts normalizes DNS names and IPs for the browser host policy.
 func AgentCoreBrowserNormalizeHosts(name string, hosts []string) ([]string, error) {
 	result := make([]string, 0, len(hosts))
 	for _, raw := range hosts {
-		host := strings.TrimPrefix(strings.TrimSpace(raw), "*.")
-		host = strings.TrimPrefix(host, ".")
+		host, wildcard := strings.CutPrefix(strings.TrimSpace(raw), "*.")
+		if !wildcard {
+			host = strings.TrimPrefix(host, ".")
+		}
+		if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") && strings.Contains(host, ":") {
+			host = host[1 : len(host)-1]
+		}
 		host = AgentCoreBrowserNormalizeHost(host)
 		if host == "" {
 			return nil, fmt.Errorf("%s contains an empty host", name)
 		}
-		if strings.ContainsAny(host, "*/?#@ \t\r\n") || strings.Contains(host, "..") {
+		if strings.ContainsAny(host, "*/?#@[] \t\r\n") || strings.Contains(host, "..") ||
+			strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") {
 			return nil, fmt.Errorf("%s contains invalid host %q", name, raw)
 		}
-		if strings.Contains(host, ":") {
-			host = strings.Trim(host, "[]")
-			hostWithoutZone, _, _ := strings.Cut(host, "%")
-			if _, err := netip.ParseAddr(hostWithoutZone); err != nil {
+		if strings.ContainsAny(host, ":%") {
+			if _, err := netip.ParseAddr(host); err != nil {
 				return nil, fmt.Errorf("%s contains invalid host %q", name, raw)
 			}
 		}
@@ -219,13 +223,26 @@ func AgentCoreBrowserNormalizeHosts(name string, hosts []string) ([]string, erro
 
 // AgentCoreBrowserNormalizeHost normalizes a browser hostname for policy comparison.
 func AgentCoreBrowserNormalizeHost(host string) string {
-	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	host = strings.TrimSuffix(strings.TrimSpace(host), ".")
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.Unmap().String()
+	}
+	return strings.ToLower(host)
 }
 
-// AgentCoreBrowserHostMatches reports whether a hostname equals or is a subdomain of a policy entry.
+// AgentCoreBrowserHostMatches matches normalized IPs exactly and DNS names at label boundaries.
 func AgentCoreBrowserHostMatches(patterns []string, host string) bool {
 	for _, pattern := range patterns {
-		if host == pattern || strings.HasSuffix(host, "."+pattern) {
+		if host == pattern {
+			return true
+		}
+		if !strings.HasSuffix(host, "."+pattern) {
+			continue
+		}
+		if _, err := netip.ParseAddr(pattern); err == nil || agentCoreBrowserLooksLikeLegacyIPv4(pattern) {
+			continue
+		}
+		if _, err := netip.ParseAddr(host); err != nil && !agentCoreBrowserLooksLikeLegacyIPv4(host) {
 			return true
 		}
 	}

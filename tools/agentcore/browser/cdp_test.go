@@ -604,23 +604,29 @@ func TestNavigateWaitsForSelector(t *testing.T) {
 func TestSelectorWaitErrorsAndTimeout(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name        string
-		serverMode  string
-		timeout     time.Duration
-		delay       time.Duration
-		want        string
-		wantTimeout bool
+		name         string
+		serverMode   string
+		timeout      time.Duration
+		delay        time.Duration
+		want         string
+		wantTimeout  bool
+		wantAttempts int32
 	}{
-		{name: "invalid selector", serverMode: "Runtime.evaluate.selectorException", timeout: time.Second, want: "SyntaxError: invalid selector"},
+		{name: "invalid selector", serverMode: "Runtime.evaluate.selectorException", timeout: time.Second, want: "SyntaxError: invalid selector", wantAttempts: 1},
+		{name: "redirect", serverMode: "Runtime.evaluate.navigated", timeout: time.Second, wantAttempts: 2},
+		{name: "closed", serverMode: "Runtime.evaluate.closed", timeout: time.Second, want: "Inspected target navigated or closed", wantAttempts: 2},
+		{name: "protocol error", serverMode: "Runtime.evaluate.disabled", timeout: time.Second, want: "Script execution is disabled", wantAttempts: 1},
 		{name: "timeout", timeout: 50 * time.Millisecond, delay: 200 * time.Millisecond, wantTimeout: true},
 		{name: "delayed resolution", timeout: time.Second, delay: 20 * time.Millisecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			var attempts atomic.Int32
 			wsURL := fakeCDPServerWithHook(t, tc.serverMode, func(method string, params map[string]any) {
-				if method == "Runtime.evaluate" && tc.delay > 0 {
+				if method == "Runtime.evaluate" {
 					expr, _ := params["expression"].(string)
 					if strings.HasPrefix(expr, "new Promise") {
+						attempts.Add(1)
 						time.Sleep(tc.delay)
 					}
 				}
@@ -644,7 +650,11 @@ func TestSelectorWaitErrorsAndTimeout(t *testing.T) {
 				paramAction:          actionNavigate,
 				paramURL:             "https://example.com",
 				paramWaitForSelector: "main",
+				paramWaitUntil:       string(WaitUntilNone),
 			})
+			if tc.wantAttempts != 0 && attempts.Load() != tc.wantAttempts {
+				t.Errorf("selector attempts = %d, want %d", attempts.Load(), tc.wantAttempts)
+			}
 			if tc.want == "" && !tc.wantTimeout && err != nil {
 				t.Fatalf("navigate: %v", err)
 			}

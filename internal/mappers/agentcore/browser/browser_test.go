@@ -115,9 +115,11 @@ func TestAgentCoreBrowserScreenshotMapping(t *testing.T) {
 
 func TestAgentCoreBrowserHostMapping(t *testing.T) {
 	t.Parallel()
-	for _, host := range []string{"*", "example.*", "*.*.example.com", "", "  ", "*."} {
+	for _, host := range []string{
+		"*", "example.*", "*.*.example.com", "*..example.com", "example.com..", "", "  ", "*.", "[::1", "[[::1]]", "fe80::1%",
+	} {
 		if _, err := AgentCoreBrowserNormalizeHosts("AllowedHosts", []string{host}); err == nil {
-			t.Errorf("expected invalid wildcard error for %q", host)
+			t.Errorf("expected invalid host error for %q", host)
 		}
 	}
 	normalized, err := AgentCoreBrowserNormalizeHosts("AllowedHosts", []string{"*.Example.COM."})
@@ -137,6 +139,36 @@ func TestAgentCoreBrowserHostMapping(t *testing.T) {
 	}
 	if AgentCoreBrowserRequiresExplicitAllow("8.8.8.8") {
 		t.Fatal("public IP unexpectedly requires an explicit allow")
+	}
+}
+
+func TestAgentCoreBrowserHostMatches(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		pattern string
+		host    string
+		want    bool
+	}{
+		{"*.Example.COM.", "Sub.example.com.", true},
+		{"example.com", "otherexample.com", false},
+		{"127.0.0.1", "127.0.0.1", true},
+		{"127.0.0.1", "foo.127.0.0.1", false},
+		{"169.254.169.254", "foo.169.254.169.254", false},
+		{"127.1", "192.0.127.1", false},
+		{"0x7f.1", "foo.0x7f.1", false},
+		{"[2001:0db8::1]", "2001:db8::1", true},
+		{"::ffff:127.0.0.1", "127.0.0.1", true},
+		{"127.0.0.1", "::ffff:7f00:1", true},
+		{"[fe80::1%en0]", "fe80::1%en0", true},
+		{"fe80::1%en0", "fe80::1%en1", false},
+	} {
+		patterns, err := AgentCoreBrowserNormalizeHosts("AllowedHosts", []string{tc.pattern})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := AgentCoreBrowserHostMatches(patterns, AgentCoreBrowserNormalizeHost(tc.host)); got != tc.want {
+			t.Errorf("pattern %q matched %q = %v, want %v", tc.pattern, tc.host, got, tc.want)
+		}
 	}
 }
 

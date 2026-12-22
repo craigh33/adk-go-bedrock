@@ -39,6 +39,46 @@ func TestNavigateWaitsForRequestedDocumentLifecycle(t *testing.T) {
 	}
 }
 
+func TestNavigateWithoutLoaderID(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		mode      WaitUntil
+		lifecycle string
+	}{
+		{WaitUntilNone, ""},
+		{WaitUntilLoad, "load"},
+		{WaitUntilDOMContentLoaded, "DOMContentLoaded"},
+	} {
+		t.Run(string(tc.mode), func(t *testing.T) {
+			t.Parallel()
+			t.Run("before navigate response", func(t *testing.T) {
+				testNavigationEventWait(t, tc.mode, navigationEventScript{
+					omitLoader: true, lifecycle: tc.lifecycle, early: true,
+				})
+			})
+			t.Run("after navigate response", func(t *testing.T) {
+				testNavigationEventWait(t, tc.mode, navigationEventScript{
+					omitLoader: true, lifecycle: tc.lifecycle, lateCommit: true,
+				})
+			})
+			if tc.mode != WaitUntilNone {
+				t.Run("lifecycle after buffered commit", func(t *testing.T) {
+					testNavigationEventWait(
+						t,
+						tc.mode,
+						navigationEventScript{omitLoader: true, lifecycle: tc.lifecycle},
+					)
+				})
+				t.Run("redirect before request continuation response", func(t *testing.T) {
+					testNavigationEventWait(t, tc.mode, navigationEventScript{
+						omitLoader: true, lifecycle: tc.lifecycle, redirect: true, beforeContinueReply: true,
+					})
+				})
+			}
+		})
+	}
+}
+
 func TestNavigateSameDocumentWaitsForCommit(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []WaitUntil{WaitUntilLoad, WaitUntilDOMContentLoaded, WaitUntilNone} {
@@ -112,6 +152,8 @@ func testNavigationEventWait(t *testing.T, mode WaitUntil, script navigationEven
 type navigationEventScript struct {
 	lifecycle           string
 	sameDocument        bool
+	omitLoader          bool
+	lateCommit          bool
 	early               bool
 	redirect            bool
 	beforeContinueReply bool
@@ -138,6 +180,12 @@ func writeNavigationCommit(conn *testWSConn, session, frame, loader, parent stri
 
 func (s navigationEventScript) writeCompletion(conn *testWSConn) {
 	loader := "new-loader"
+	if s.lateCommit {
+		writeNavigationCommit(conn, "page-session", "main-frame", loader, "")
+	}
+	if !s.sameDocument && s.lifecycle == "" {
+		return
+	}
 	if s.redirect {
 		loader = "redirect-loader"
 	}
@@ -160,11 +208,18 @@ func (s navigationEventScript) navigationResult(conn *testWSConn) map[string]any
 	s.writeEvent(conn, sessionID, "child-frame", loaderID, s.lifecycle)
 	result := map[string]any{"frameId": frameID}
 	if !s.sameDocument {
-		writeNavigationCommit(conn, sessionID, frameID, "old-loader", "")
+		if !s.omitLoader {
+			result["loaderId"] = loaderID
+			writeNavigationCommit(conn, sessionID, frameID, "old-loader", "")
+		}
 		s.writeEvent(conn, sessionID, frameID, "old-loader", s.lifecycle)
-		writeNavigationCommit(conn, sessionID, frameID, loaderID, "")
+		writeNavigationCommit(conn, "other-session", frameID, loaderID, "")
+		writeNavigationCommit(conn, sessionID, "child-frame", loaderID, "")
+		writeNavigationCommit(conn, sessionID, frameID, loaderID, "parent-frame")
+		if !s.lateCommit {
+			writeNavigationCommit(conn, sessionID, frameID, loaderID, "")
+		}
 		s.writeEvent(conn, sessionID, frameID, loaderID, "networkIdle")
-		result["loaderId"] = loaderID
 	}
 	if s.redirect {
 		writeNavigationCommit(conn, sessionID, frameID, "redirect-loader", "")
@@ -172,6 +227,7 @@ func (s navigationEventScript) navigationResult(conn *testWSConn) map[string]any
 		writeNavigationCommit(conn, sessionID, "child-frame", "wrong-loader", "")
 		writeNavigationCommit(conn, sessionID, frameID, "wrong-loader", "parent-frame")
 		s.writeEvent(conn, sessionID, frameID, loaderID, s.lifecycle)
+		navigationEventScript{sameDocument: true}.writeEvent(conn, sessionID, frameID, "", "")
 	}
 	if s.early {
 		s.writeCompletion(conn)
@@ -202,6 +258,7 @@ func newNavigationEventTestServer(t *testing.T, script navigationEventScript, en
 			switch request.Method {
 			case "Page.enable":
 				// Older unscoped events cannot establish completion of this navigation.
+				writeNavigationCommit(conn, sessionID, frameID, "old-loader", "")
 				_ = conn.WriteJSON(map[string]any{"method": "Page.loadEventFired", "sessionId": sessionID})
 				_ = conn.WriteJSON(map[string]any{"method": "Page.domContentEventFired", "sessionId": sessionID})
 				_ = conn.WriteJSON(map[string]any{

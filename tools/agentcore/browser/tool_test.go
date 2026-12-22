@@ -264,6 +264,7 @@ func fakeCDPServerWithHook(t *testing.T, failMethod string, hook func(string, ma
 			})
 		}
 		captured := false
+		selectorInterrupted := false
 		delayedCommit := failMethod == "Page.navigate.delayedCommit"
 		var navigationURL string
 		committed := false
@@ -442,6 +443,20 @@ func fakeCDPServerWithHook(t *testing.T, failMethod string, hook func(string, ma
 				}
 			case "Runtime.evaluate":
 				expr, _ := req.Params["expression"].(string)
+				if strings.HasPrefix(expr, "new Promise") && (failMethod == "Runtime.evaluate.closed" ||
+					failMethod == "Runtime.evaluate.disabled" ||
+					(failMethod == "Runtime.evaluate.navigated" && !selectorInterrupted)) {
+					message := "Inspected target navigated or closed"
+					if failMethod == "Runtime.evaluate.disabled" {
+						message = "Script execution is disabled"
+					}
+					selectorInterrupted = true
+					_ = conn.WriteJSON(map[string]any{
+						"id":    req.ID,
+						"error": map[string]any{"code": -32000, "message": message},
+					})
+					continue
+				}
 				if failMethod == "Runtime.evaluate.exception" ||
 					(failMethod == "Runtime.evaluate.selectorException" && strings.HasPrefix(expr, "new Promise")) {
 					_ = conn.WriteJSON(map[string]any{
@@ -722,6 +737,32 @@ func TestHostPolicy(t *testing.T) {
 	}
 	if err := bt.checkURL(context.Background(), "file:///etc/passwd", URLStageNavigate); err == nil {
 		t.Fatal("expected scheme error")
+	}
+}
+
+func TestHostPolicyIPAddresses(t *testing.T) {
+	t.Parallel()
+	bt, err := newBrowserTool(Config{
+		API:          &fakeAgentCoreAPI{},
+		Region:       "us-east-1",
+		Credentials:  testCreds(),
+		AllowedHosts: []string{"127.0.0.1", "10.0.0.1", "foo.10.0.0.1", "[2001:0db8::1]"},
+		DeniedHosts:  []string{"10.0.0.1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stage := range []URLStage{URLStageNavigate, URLStageRequest, URLStageCurrent, URLStageFinal} {
+		for _, host := range []string{"127.0.0.1", "[2001:db8::1]", "foo.10.0.0.1"} {
+			if err := bt.checkURL(t.Context(), "https://"+host, stage); err != nil {
+				t.Errorf("%s rejected %s: %v", stage, host, err)
+			}
+		}
+		for _, host := range []string{"foo.127.0.0.1", "10.0.0.1", "[::ffff:10.0.0.1]"} {
+			if err := bt.checkURL(t.Context(), "https://"+host, stage); err == nil {
+				t.Errorf("%s accepted %s", stage, host)
+			}
+		}
 	}
 }
 

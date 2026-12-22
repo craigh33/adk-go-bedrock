@@ -58,6 +58,10 @@ type cdpError struct {
 	Message string `json:"message"`
 }
 
+func (e *cdpError) Error() string {
+	return e.Message
+}
+
 type runtimeEvaluateResult struct {
 	Result struct {
 		Value json.RawMessage `json:"value"`
@@ -179,68 +183,57 @@ func (c *cdpConn) navigate(
 	if result.FrameID == "" {
 		return errors.New("navigate: response has no frame ID")
 	}
-	if result.LoaderID == "" {
-		return c.waitForNavigationCommit(ctx, sessionID, result.FrameID, "")
-	}
-	switch waitUntil {
-	case WaitUntilNone:
-		return c.waitForNavigationCommit(ctx, sessionID, result.FrameID, result.LoaderID)
-	case WaitUntilDOMContentLoaded:
-		return c.waitForNavigationLifecycle(ctx, sessionID, result.FrameID, result.LoaderID, "DOMContentLoaded")
-	case WaitUntilLoad:
-		return c.waitForNavigationLifecycle(ctx, sessionID, result.FrameID, result.LoaderID, "load")
-	default:
-		return fmt.Errorf("navigate: invalid wait mode %q", waitUntil)
-	}
+	return c.waitForNavigation(ctx, sessionID, result.FrameID, result.LoaderID, waitUntil)
 }
 
-func (c *cdpConn) waitForNavigationLifecycle(ctx context.Context, sessionID, frameID, loaderID, name string) error {
+func (c *cdpConn) waitForNavigation(ctx context.Context, sessionID, frameID, loaderID string, mode WaitUntil) error {
+	var name string
+	switch mode {
+	case WaitUntilNone:
+		name = "main-frame navigation commit"
+	case WaitUntilDOMContentLoaded:
+		name = "DOMContentLoaded"
+	case WaitUntilLoad:
+		name = "load"
+	default:
+		return fmt.Errorf("navigate: invalid wait mode %q", mode)
+	}
+
 	committed := false
 	return c.waitForEvent(ctx, name, func(msg cdpMessage) bool {
 		if msg.SessionID != sessionID {
 			return false
 		}
-		if msg.Method == cdpEventFrameNavigated {
-			var params frameNavigated
-			if json.Unmarshal(msg.Params, &params) == nil && params.Frame.ID == frameID &&
-				params.Frame.ParentID == "" && params.Frame.LoaderID != "" {
-				committed = committed || params.Frame.LoaderID == loaderID
-				if committed {
-					// A client-side redirect can replace the document before its lifecycle completes.
-					loaderID = params.Frame.LoaderID
-				}
-			}
-			return false
-		}
-		if msg.Method != cdpEventLifecycle {
-			return false
-		}
-		var params struct {
-			FrameID  string `json:"frameId"`
-			LoaderID string `json:"loaderId"`
-			Name     string `json:"name"`
-		}
-		return json.Unmarshal(msg.Params, &params) == nil &&
-			params.FrameID == frameID && params.LoaderID == loaderID && params.Name == name
-	})
-}
-
-func (c *cdpConn) waitForNavigationCommit(ctx context.Context, sessionID, frameID, loaderID string) error {
-	return c.waitForEvent(ctx, "main-frame navigation commit", func(msg cdpMessage) bool {
-		if msg.SessionID != sessionID {
-			return false
-		}
-		// Page.navigate omits the loader ID for same-document navigations.
-		if loaderID == "" {
+		switch msg.Method {
+		case cdpEventSameDocument:
 			var params struct {
 				FrameID string `json:"frameId"`
 			}
-			return msg.Method == cdpEventSameDocument &&
-				json.Unmarshal(msg.Params, &params) == nil && params.FrameID == frameID
+			return loaderID == "" && json.Unmarshal(msg.Params, &params) == nil && params.FrameID == frameID
+		case cdpEventFrameNavigated:
+			var params frameNavigated
+			if json.Unmarshal(msg.Params, &params) != nil || params.Frame.ID != frameID ||
+				params.Frame.ParentID != "" || params.Frame.LoaderID == "" {
+				return false
+			}
+			if !committed && loaderID != "" && params.Frame.LoaderID != loaderID {
+				return false
+			}
+			// The first commit supplies an omitted loader. A client redirect can replace it before load.
+			committed = true
+			loaderID = params.Frame.LoaderID
+			return mode == WaitUntilNone
+		case cdpEventLifecycle:
+			var params struct {
+				FrameID  string `json:"frameId"`
+				LoaderID string `json:"loaderId"`
+				Name     string `json:"name"`
+			}
+			return mode != WaitUntilNone && loaderID != "" && json.Unmarshal(msg.Params, &params) == nil &&
+				params.FrameID == frameID && params.LoaderID == loaderID && params.Name == name
+		default:
+			return false
 		}
-		var params frameNavigated
-		return msg.Method == cdpEventFrameNavigated && json.Unmarshal(msg.Params, &params) == nil &&
-			params.Frame.ID == frameID && params.Frame.LoaderID == loaderID && params.Frame.ParentID == ""
 	})
 }
 
@@ -297,11 +290,17 @@ if (find()) return;
 observer = new MutationObserver(find);
 observer.observe(document.documentElement || document, {attributes: true, childList: true, subtree: true});
 })`
-	raw, err := c.call(ctx, "Runtime.evaluate", map[string]any{
+	params := map[string]any{
 		cdpKeyExpression:    expr,
 		"awaitPromise":      true,
 		cdpKeyReturnByValue: true,
-	}, sessionID)
+	}
+	raw, err := c.call(ctx, "Runtime.evaluate", params, sessionID)
+	if protocolErr, ok := errors.AsType[*cdpError](err); ok && protocolErr.Code == -32000 &&
+		protocolErr.Message == "Inspected target navigated or closed" && ctx.Err() == nil {
+		// A redirect can destroy the observer's document. Install it once on the replacement.
+		raw, err = c.call(ctx, "Runtime.evaluate", params, sessionID)
+	}
 	if err != nil {
 		return err
 	}
@@ -861,7 +860,7 @@ func headerEntries(headers http.Header) []map[string]string {
 
 func (c *cdpConn) callResult(method string, resp cdpMessage) (json.RawMessage, error) {
 	if resp.Error != nil {
-		return nil, fmt.Errorf("cdp %s: %s", method, resp.Error.Message)
+		return nil, fmt.Errorf("cdp %s: %w", method, resp.Error)
 	}
 	return resp.Result, nil
 }
