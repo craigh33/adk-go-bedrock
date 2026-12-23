@@ -96,6 +96,8 @@ func (t *browserTool) visitPage(
 	if _, err := t.navigatePage(ctx, cdp, args.URL, t.waitUntil, args.Selector); err != nil {
 		return browsePageResult{}, err
 	}
+	// Only navigations from the start of extraction can invalidate the screenshot.
+	cdp.events = nil
 	text, err := t.extractPageText(ctx, cdp, args.Selector)
 	if err != nil {
 		return browsePageResult{}, err
@@ -109,7 +111,7 @@ func (t *browserTool) visitPage(
 		Truncated:  text.Truncated,
 	}
 	if file.name != "" {
-		_, version, err := t.savePageScreenshot(ctx, cdp, artifacts, file, true, nil)
+		_, version, err := t.savePageScreenshot(ctx, cdp, artifacts, file, true, nil, text.URL)
 		if err != nil {
 			return browsePageResult{}, err
 		}

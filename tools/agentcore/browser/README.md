@@ -49,7 +49,11 @@ The tool is named `agentcore_browser`. Each call selects an `action`.
 
 ## Behavior
 
-The tool manages one Browser session per ADK conversation and keeps the AgentCore session identifier internally. This state lives in memory for the lifetime of the tool instance. Run dependent actions in sequence. Wait for `navigate` to finish before extracting text or taking a screenshot, and call `stop` after the requested work is complete.
+The interactive tool manages one Browser session per ADK conversation. It keeps the session identifier and selected tab in memory. Actions stay on that tab even if the page opens a popup. If the tab closes, call `stop` and then `navigate` to start a new session.
+
+Run dependent actions in sequence. Wait for `navigate` to finish before extracting text or taking a screenshot, and call `stop` after the requested work is complete.
+
+Both tools discard the screenshot if the main document reloads or is replaced during capture, or if the URLs before and after capture differ. `browse_page` also checks that the document and URL match the text extraction. Content within the same document can still change.
 
 For both `navigate` and `browse_page`, `status: "success"` means the tool completed. Check `http_status` for the current document’s HTTP response code, including errors such as 404 or 500. The value comes from the page’s navigation timing entry. Fragment changes retain the document’s original status. The field is omitted when unavailable.
 
@@ -111,7 +115,11 @@ URL middleware may inspect and reject URLs, but does not change the browser dest
 
 `RequestMiddlewares` wraps request-stage browser interception. Middleware receives URL, method, headers, body, resource type, frame, network, and redirect metadata. It may mutate URL, method, headers, or body before calling `next`, return a `Response` to fulfill the request without network access, or return an error to block the request. Middleware is applied in list order, with the first entry outermost.
 
-Calling `next` applies the remaining middleware and the built-in host policy. If middleware changes the URL after the built-in policy runs, the tool checks the final request URL before continuing it. Omitting `next` replaces request-stage host handling for that request, which supports custom routing, mocking, and policy implementations. The explicit `navigate` input and current/final page URLs are still checked against `AllowedHosts` and `DeniedHosts`. Middleware may run concurrently for separate tool calls and must be concurrency-safe. Its context carries the configured action deadline.
+Calling `next` passes the request to the remaining middleware and the configured URL policy. If middleware changes the URL after the policy runs, the tool checks the final request URL before continuing it. Omitting `next` bypasses the request-stage policy for that request.
+
+The tool independently checks the input URL for `navigate` and `browse_page` and the current and final page URLs. These checks use the configured URL policy. `AllowedHosts` and `DeniedHosts` apply unless URL middleware replaces the built-in policy.
+
+Middleware may run concurrently for separate tool calls and must be concurrency-safe. Its context carries the configured action deadline.
 
 ### Authentication And Transport
 

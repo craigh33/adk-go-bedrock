@@ -57,8 +57,8 @@ type Response struct {
 // a non-nil response fulfills it. Returning an error blocks the request.
 type RequestHandler func(context.Context, *Request) (*Response, error)
 
-// RequestMiddleware wraps request handling. Calling next applies the remaining middleware
-// and built-in host policy. Middleware can omit next to replace that behavior.
+// RequestMiddleware wraps request handling. Calling next passes the request to the
+// remaining middleware and configured URL policy. Omitting next bypasses that chain.
 // The tool builds the chain at construction and for each request. Keep shared state outside the wrapper.
 type RequestMiddleware func(RequestHandler) RequestHandler
 

@@ -19,13 +19,14 @@ import (
 )
 
 type cdpConn struct {
-	conn           *websocket.Conn
-	nextID         int64
-	pageSessionID  string
-	events         []cdpMessage
-	responses      map[int64]cdpMessage
-	requestHandler RequestHandler
-	authHandler    AuthHandler
+	conn            *websocket.Conn
+	nextID          int64
+	pageSessionID   string
+	sessionTargetID *string // Interactive actions share a target across CDP connections.
+	events          []cdpMessage
+	responses       map[int64]cdpMessage
+	requestHandler  RequestHandler
+	authHandler     AuthHandler
 }
 
 type defaultWebSocketDialer struct{}
@@ -327,6 +328,67 @@ observer.observe(document.documentElement || document, {attributes: true, childL
 	return nil
 }
 
+// innerText handles layout and visibility overrides, but includes transparent
+// descendants. Only assemble text manually along paths to those descendants.
+const visibleTextExpression = `(node => {
+    if (!node) return "";
+    const hidden = (el, style) => style.display !== "contents" &&
+        (style.opacity === "0" || !el.checkVisibility());
+    for (let el = node; el; el = el.parentElement) {
+        if (hidden(el, getComputedStyle(el))) return "";
+    }
+
+    const split = new Set();
+    for (const child of node.querySelectorAll("*")) {
+        const style = getComputedStyle(child);
+        if (style.opacity !== "0" || style.display === "contents" || !child.checkVisibility()) continue;
+        for (let p = child.parentElement; p && !split.has(p); p = p.parentElement) {
+            split.add(p);
+            if (p === node) break;
+        }
+    }
+    if (!split.size) return node.innerText ?? "";
+
+    let text = "", breaks = 0, space = false;
+    const append = (value, collapse = false) => {
+        if (collapse && value.startsWith(" ")) {
+            space = true;
+            value = value.slice(1);
+        }
+        if (!value) return;
+        if (breaks && text) text += "\n".repeat(breaks);
+        else if (space && text && !text.endsWith("\n") && value !== "\n") text += " ";
+        space = collapse && value.endsWith(" ");
+        text += space ? value.slice(0, -1) : value;
+        breaks = 0;
+    };
+    const visit = el => {
+        const style = getComputedStyle(el);
+        if (hidden(el, style)) return;
+        if (el.tagName === "BR") return append("\n");
+        const collapse = style.whiteSpace === "normal" || style.whiteSpace === "nowrap";
+        const block = style.display !== "contents" && !style.display.startsWith("inline");
+        const lines = block ? (el.tagName === "P" ? 2 : 1) : 0;
+        breaks = Math.max(breaks, lines);
+        if (split.has(el)) {
+            for (const child of el.childNodes) {
+                if (child.nodeType === Node.ELEMENT_NODE) visit(child);
+                if (child.nodeType === Node.TEXT_NODE && style.visibility === "visible") {
+                    let value = child.data;
+                    if (style.textTransform === "uppercase") value = value.toUpperCase();
+                    if (style.textTransform === "lowercase") value = value.toLowerCase();
+                    append(collapse ? value.replace(/[\t\n\f\r ]+/g, " ") : value, collapse);
+                }
+            }
+        } else {
+            append(el.innerText ?? "", collapse);
+        }
+        breaks = Math.max(breaks, lines);
+    };
+    visit(node);
+    return text;
+})`
+
 func (c *cdpConn) extractText(ctx context.Context, selector string, maxBytes int) (*textResult, error) {
 	sessionID, err := c.pageSession(ctx)
 	if err != nil {
@@ -341,8 +403,7 @@ func (c *cdpConn) extractText(ctx context.Context, selector string, maxBytes int
 const selector = ` + selectorJSON + `;
 const maxBytes = ` + strconv.Itoa(maxBytes) + `;
 const node = selector ? document.querySelector(selector) : document.body;
-const visible = node?.checkVisibility({visibilityProperty: true, opacityProperty: true});
-let text = visible ? (node.innerText ?? "") : "";
+let text = ` + visibleTextExpression + `(node);
 const bytes = new TextEncoder().encode(text);
 const truncated = maxBytes > 0 && bytes.length > maxBytes;
 if (truncated) {
@@ -385,6 +446,20 @@ func (c *cdpConn) pageMetadata(ctx context.Context) (*pageMetadata, error) {
 		return nil, err
 	}
 	return &result, nil
+}
+
+// A reload replaces the document even when the URL stays the same.
+func (c *cdpConn) mainFrameNavigated() bool {
+	for _, event := range c.events {
+		if event.SessionID != c.pageSessionID || event.Method != cdpEventFrameNavigated {
+			continue
+		}
+		var params frameNavigated
+		if json.Unmarshal(event.Params, &params) != nil || params.Frame.ParentID == "" {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *cdpConn) screenshot(
@@ -457,12 +532,19 @@ func (c *cdpConn) pageSession(ctx context.Context) (string, error) {
 	if err := json.Unmarshal(raw, &targets); err != nil {
 		return "", fmt.Errorf("parse targets: %w", err)
 	}
+	if c.sessionTargetID == nil {
+		c.sessionTargetID = new(string)
+	}
+	pinned := *c.sessionTargetID
 	var targetID string
 	for _, info := range targets.TargetInfos {
-		if info.Type == "page" {
+		if info.Type == "page" && (pinned == "" || pinned == info.TargetID) {
 			targetID = info.TargetID
 			break
 		}
+	}
+	if targetID == "" && pinned != "" {
+		return "", errors.New("original browser page is no longer available. Call stop before navigating again")
 	}
 	if targetID == "" {
 		raw, err = c.call(ctx, "Target.createTarget", map[string]any{paramURL: "about:blank"}, "")
@@ -477,12 +559,15 @@ func (c *cdpConn) pageSession(ctx context.Context) (string, error) {
 		}
 		targetID = created.TargetID
 	}
+	if targetID == "" {
+		return "", errors.New("create target returned empty targetId")
+	}
 	raw, err = c.call(ctx, "Target.attachToTarget", map[string]any{
 		"targetId": targetID,
 		"flatten":  true,
 	}, "")
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("attach to browser page: %w", err)
 	}
 	var attached struct {
 		SessionID string `json:"sessionId"`
@@ -493,6 +578,7 @@ func (c *cdpConn) pageSession(ctx context.Context) (string, error) {
 	if attached.SessionID == "" {
 		return "", errors.New("attach target returned empty sessionId")
 	}
+	*c.sessionTargetID = targetID
 	c.pageSessionID = attached.SessionID
 	return attached.SessionID, nil
 }

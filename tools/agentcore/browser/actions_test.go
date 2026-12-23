@@ -314,6 +314,86 @@ func TestNavigateStartsSessionAndUsesCDP(t *testing.T) {
 	}
 }
 
+func TestInteractiveActionsKeepOriginalPage(t *testing.T) {
+	t.Parallel()
+	var attached atomic.Value
+	popupFirst := fakeCDPServerWithHook(t, "Target.popupFirst", func(method string, params map[string]any) {
+		if method == "Target.attachToTarget" {
+			attached.Store(params["targetId"])
+		}
+	})
+	api := &fakeAgentCoreAPI{
+		startOut: &bedrockagentcore.StartBrowserSessionOutput{
+			SessionId: aws.String("session-1"), Streams: browserStreams(fakeCDPServer(t, "")),
+		},
+		getOut: &bedrockagentcore.GetBrowserSessionOutput{
+			Status: types.BrowserSessionStatusReady, Streams: browserStreams(popupFirst),
+		},
+	}
+	tool, err := New(
+		Config{API: api, Region: "us-east-1", Credentials: testCreds(), AllowedHosts: []string{"example.com"}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bt := tool.(*browserTool)
+	ctx := newFakeToolCtx(&fakeArtifacts{})
+	navigate := map[string]any{paramAction: actionNavigate, paramURL: "https://example.com"}
+	if _, err := bt.Run(ctx, navigate); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range []map[string]any{{paramAction: actionExtractText}, {paramAction: actionScreenshot}, navigate} {
+		attached.Store("")
+		if _, err := bt.Run(ctx, args); err != nil {
+			t.Fatalf("%s: %v", args[paramAction], err)
+		}
+		if got := attached.Load(); got != "page-1" {
+			t.Errorf("%s attached to %q, want original page", args[paramAction], got)
+		}
+	}
+}
+
+func TestClosedPageRequiresNewSession(t *testing.T) {
+	t.Parallel()
+	closed := fakeCDPServer(t, "Target.pageClosed")
+	api := &fakeAgentCoreAPI{
+		startOut: &bedrockagentcore.StartBrowserSessionOutput{
+			SessionId: aws.String("session-1"), Streams: browserStreams(fakeCDPServer(t, "")),
+		},
+		getOut: &bedrockagentcore.GetBrowserSessionOutput{
+			Status: types.BrowserSessionStatusReady, Streams: browserStreams(closed),
+		},
+	}
+	tool, err := New(
+		Config{API: api, Region: "us-east-1", Credentials: testCreds(), AllowedHosts: []string{"example.com"}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bt := tool.(*browserTool)
+	arts := &fakeArtifacts{}
+	ctx := newFakeToolCtx(arts)
+	navigate := map[string]any{paramAction: actionNavigate, paramURL: "https://example.com"}
+	if _, err := bt.Run(ctx, navigate); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range []map[string]any{{paramAction: actionExtractText}, {paramAction: actionScreenshot}, navigate} {
+		_, err := bt.Run(ctx, args)
+		if err == nil || !strings.Contains(err.Error(), "original browser page is no longer available") {
+			t.Errorf("%s with original tab closed: %v", args[paramAction], err)
+		}
+	}
+	if arts.savedPart != nil {
+		t.Fatal("saved a screenshot of another tab")
+	}
+	api.getOut.Status = types.BrowserSessionStatusTerminated
+	api.startOut.SessionId = aws.String("session-2")
+	api.startOut.Streams = browserStreams(closed)
+	if _, err := bt.Run(ctx, navigate); err != nil {
+		t.Fatalf("new session retained previous tab: %v", err)
+	}
+}
+
 func TestNavigateRejectsInvalidWaitOverrideBeforeStartingSession(t *testing.T) {
 	t.Parallel()
 	api := &fakeAgentCoreAPI{}

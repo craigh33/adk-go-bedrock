@@ -67,7 +67,7 @@ func (t *browserTool) runNavigate(
 		streams = current.Streams
 	}
 
-	meta, err := t.navigateSessionPage(navCtx, streams, rawURL, waitUntil, waitForSelector)
+	meta, err := t.navigateSessionPage(navCtx, session, streams, rawURL, waitUntil, waitForSelector)
 	if err != nil {
 		if current == nil {
 			err = t.cleanupStartedSession(ctx, session, err)
@@ -89,6 +89,7 @@ func (t *browserTool) runNavigate(
 
 func (t *browserTool) navigateSessionPage(
 	ctx context.Context,
+	session *browserSession,
 	streams *types.BrowserSessionStream,
 	rawURL string,
 	waitUntil WaitUntil,
@@ -99,6 +100,7 @@ func (t *browserTool) navigateSessionPage(
 		return nil, err
 	}
 	defer cdp.close()
+	cdp.sessionTargetID = &session.targetID
 	return t.navigatePage(ctx, cdp, rawURL, waitUntil, waitForSelector)
 }
 
@@ -154,6 +156,7 @@ func (t *browserTool) runExtractText(
 		return nil, err
 	}
 	defer cdp.close()
+	cdp.sessionTargetID = &session.targetID
 	if err := cdp.enableRequestInterception(actionCtx, t.requestHandler, t.authHandler); err != nil {
 		return nil, err
 	}
@@ -240,11 +243,15 @@ func (t *browserTool) runScreenshot(
 		return nil, err
 	}
 	defer cdp.close()
+	cdp.sessionTargetID = &session.targetID
 	if err := cdp.enableRequestInterception(actionCtx, t.requestHandler, t.authHandler); err != nil {
 		return nil, err
 	}
 
-	meta, version, err := t.savePageScreenshot(actionCtx, cdp, artifacts, file, fullPage, quality)
+	if _, err := cdp.call(actionCtx, "Page.enable", nil, cdp.pageSessionID); err != nil {
+		return nil, err
+	}
+	meta, version, err := t.savePageScreenshot(actionCtx, cdp, artifacts, file, fullPage, quality, "")
 	if err != nil {
 		return nil, err
 	}
@@ -292,24 +299,31 @@ func (t *browserTool) savePageScreenshot(
 	file screenshotFile,
 	fullPage bool,
 	quality *int,
+	textURL string,
 ) (*pageMetadata, int64, error) {
-	meta, err := cdp.pageMetadata(ctx)
+	before, err := cdp.pageMetadata(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
-	if err := t.checkURL(ctx, meta.URL, URLStageCurrent); err != nil {
+	if err := t.checkURL(ctx, before.URL, URLStageCurrent); err != nil {
 		return nil, 0, fmt.Errorf("current url: %w", err)
+	}
+	if textURL != "" && (before.URL != textURL || cdp.mainFrameNavigated()) {
+		return nil, 0, errors.New("page changed between text extraction and screenshot")
 	}
 	data, err := cdp.screenshot(ctx, file.format, fullPage, quality, t.maxScreenshotBytes)
 	if err != nil {
 		return nil, 0, err
 	}
-	meta, err = cdp.pageMetadata(ctx)
+	meta, err := cdp.pageMetadata(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
 	if err := t.checkURL(ctx, meta.URL, URLStageCurrent); err != nil {
 		return nil, 0, fmt.Errorf("current url after capture: %w", err)
+	}
+	if before.URL != meta.URL || cdp.mainFrameNavigated() {
+		return nil, 0, errors.New("page changed before screenshot completed")
 	}
 	if int64(len(data)) > t.maxScreenshotBytes {
 		return nil, 0, fmt.Errorf("screenshot exceeds MaxScreenshotBytes (%d)", t.maxScreenshotBytes)

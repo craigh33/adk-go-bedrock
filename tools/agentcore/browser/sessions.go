@@ -21,6 +21,7 @@ type conversationKey struct {
 
 type browserSession struct {
 	id        string
+	targetID  string
 	expiresAt time.Time
 	busy      bool
 }
@@ -174,7 +175,7 @@ func (t *browserTool) currentSession(
 	case out.Status != types.BrowserSessionStatusTerminated:
 		return out, nil
 	}
-	session.id = ""
+	session.id, session.targetID = "", ""
 	return nil, nil
 }
 
@@ -191,7 +192,7 @@ func (t *browserTool) stopSession(
 	if err != nil && !isSessionNotFound(err) {
 		return nil, fmt.Errorf("stop browser session: %w", err)
 	}
-	session.id = ""
+	session.id, session.targetID = "", ""
 	return out, nil
 }
 

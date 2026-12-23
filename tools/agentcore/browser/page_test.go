@@ -135,6 +135,36 @@ func TestBrowsePageReadsAndCapturesInOneSession(t *testing.T) {
 	}
 }
 
+func TestBrowsePageRejectsMismatchedScreenshot(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, mode string }{
+		{"redirect after text", "Runtime.evaluate.changeAfterText"},
+		{"redirect during capture", "Runtime.evaluate.changeAfterCapture"},
+		{"reload during capture", "Page.captureScreenshot.reload"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			api := &fakeAgentCoreAPI{
+				startOut: &bedrockagentcore.StartBrowserSessionOutput{
+					SessionId: aws.String("session-1"),
+					Streams:   browserStreams(fakeCDPServer(t, tc.mode)),
+				},
+			}
+			arts := &fakeArtifacts{}
+			tool := newBrowsePageTestTool(t, api, nil)
+			_, err := tool.Run(browsePageTestContext{newFakeToolCtx(arts)}, map[string]any{
+				"url": "https://example.com", "screenshot": "page.png",
+			})
+			if err == nil || !strings.Contains(err.Error(), "page changed") {
+				t.Errorf("expected page change error, got %v", err)
+			}
+			if arts.savedName != "" || api.lastStop == nil {
+				t.Errorf("saved %q, stop = %v", arts.savedName, api.lastStop)
+			}
+		})
+	}
+}
+
 func TestUnavailableHTTPStatus(t *testing.T) {
 	t.Parallel()
 	api := &fakeAgentCoreAPI{startOut: &bedrockagentcore.StartBrowserSessionOutput{

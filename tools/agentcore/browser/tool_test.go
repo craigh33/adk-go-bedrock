@@ -264,6 +264,7 @@ func fakeCDPServerWithHook(t *testing.T, failMethod string, hook func(string, ma
 			})
 		}
 		captured := false
+		extracted := false
 		selectorInterrupted := false
 		delayedCommit := failMethod == "Page.navigate.delayedCommit"
 		var navigationURL string
@@ -290,10 +291,17 @@ func fakeCDPServerWithHook(t *testing.T, failMethod string, hook func(string, ma
 			}
 			switch req.Method {
 			case "Target.getTargets":
+				pages := []map[string]any{{"targetId": "page-1", "type": "page"}}
+				switch failMethod {
+				case "Target.popupFirst":
+					pages = append([]map[string]any{{"targetId": "popup", "type": "page"}}, pages...)
+				case "Target.pageClosed":
+					pages = []map[string]any{{"targetId": "popup", "type": "page"}}
+				}
 				_ = conn.WriteJSON(map[string]any{
 					"id": req.ID,
 					"result": map[string]any{
-						"targetInfos": []map[string]any{{"targetId": "page-1", "type": "page"}},
+						"targetInfos": pages,
 					},
 				})
 			case "Target.attachToTarget":
@@ -490,9 +498,14 @@ func fakeCDPServerWithHook(t *testing.T, failMethod string, hook func(string, ma
 					(failMethod == "Runtime.evaluate.redirectAfterCapture" && captured) {
 					value.(map[string]any)["url"] = "https://blocked.example.net/after"
 				}
+				if (failMethod == "Runtime.evaluate.changeAfterText" && extracted) ||
+					(failMethod == "Runtime.evaluate.changeAfterCapture" && captured) {
+					value.(map[string]any)["url"] = "https://example.com/confirmation"
+				}
 				if strings.HasPrefix(expr, "new Promise") {
 					value = true
 				} else if strings.Contains(expr, "document.querySelector") {
+					extracted = true
 					value.(map[string]any)["text"] = "hello world"
 					if strings.Contains(expr, "const maxBytes = 5;") {
 						value.(map[string]any)["text"] = "hello"
@@ -507,6 +520,9 @@ func fakeCDPServerWithHook(t *testing.T, failMethod string, hook func(string, ma
 				})
 			case "Page.captureScreenshot":
 				captured = true
+				if failMethod == "Page.captureScreenshot.reload" {
+					sendFrameNavigated("https://example.com/after", "loader-2")
+				}
 				data := []byte("shot")
 				if failMethod == "Page.captureScreenshot.oversized" {
 					data = []byte("oversized")
