@@ -34,6 +34,8 @@ For London, set `AWS_REGION=eu-west-2` and `BEDROCK_MODEL_ID=amazon.nova-lite-v1
 
 The example allows `example.com` when `AGENTCORE_BROWSER_ALLOWED_HOSTS` is unset or empty. Pass a prompt as CLI arguments to customize the request. To browse another site, set `AGENTCORE_BROWSER_ALLOWED_HOSTS` to a comma-separated list of hosts the request needs. This list replaces the example default.
 
+Host filtering is best effort and covers the attached page during the call. See [host policy and limits](../../tools/agentcore/browser#host-policy-and-limits) before browsing untrusted sites.
+
 ```bash
 go run ./examples/bedrock-agentcore-browser "Open https://example.com and save a screenshot as page.png"
 ```

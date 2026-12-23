@@ -16,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/bedrockagentcore"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockagentcore/types"
 	"github.com/google/uuid"
+	"golang.org/x/net/idna"
 )
 
 const (
@@ -203,31 +204,38 @@ func AgentCoreBrowserNormalizeHosts(name string, hosts []string) ([]string, erro
 		if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") && strings.Contains(host, ":") {
 			host = host[1 : len(host)-1]
 		}
-		host = AgentCoreBrowserNormalizeHost(host)
-		if host == "" {
-			return nil, fmt.Errorf("%s contains an empty host", name)
-		}
-		if strings.ContainsAny(host, "*/?#@[] \t\r\n") || strings.Contains(host, "..") ||
-			strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") {
-			return nil, fmt.Errorf("%s contains invalid host %q", name, raw)
-		}
-		if strings.ContainsAny(host, ":%") {
-			if _, err := netip.ParseAddr(host); err != nil {
-				return nil, fmt.Errorf("%s contains invalid host %q", name, raw)
-			}
+		host, err := AgentCoreBrowserNormalizeHost(host)
+		if err != nil {
+			return nil, fmt.Errorf("%s contains invalid host %q: %w", name, raw, err)
 		}
 		result = append(result, host)
 	}
 	return result, nil
 }
 
-// AgentCoreBrowserNormalizeHost normalizes a browser hostname for policy comparison.
-func AgentCoreBrowserNormalizeHost(host string) string {
-	host = strings.TrimSuffix(strings.TrimSpace(host), ".")
-	if addr, err := netip.ParseAddr(host); err == nil {
-		return addr.Unmap().String()
+// AgentCoreBrowserNormalizeHost canonicalizes IP addresses and IDNA hostnames for policy comparison.
+func AgentCoreBrowserNormalizeHost(host string) (string, error) {
+	if strings.ContainsAny(host, "*/?#@[] \t\r\n") {
+		return "", errors.New("invalid host characters")
 	}
-	return strings.ToLower(host)
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.Unmap().String(), nil
+	}
+	ascii, err := idna.Lookup.ToASCII(host)
+	if err != nil {
+		return "", fmt.Errorf("invalid IDNA hostname: %w", err)
+	}
+	ascii = strings.TrimSuffix(ascii, ".")
+	const maxHostLength, maxLabelLength = 253, 63
+	if len(ascii) > maxHostLength {
+		return "", errors.New("DNS hostname is too long")
+	}
+	for label := range strings.SplitSeq(ascii, ".") {
+		if label == "" || len(label) > maxLabelLength {
+			return "", errors.New("invalid DNS label length")
+		}
+	}
+	return ascii, nil
 }
 
 // AgentCoreBrowserHostMatches matches normalized IPs exactly and DNS names at label boundaries.
@@ -272,6 +280,7 @@ func AgentCoreBrowserRequiresExplicitAllow(host string) bool {
 		netip.MustParsePrefix("172.16.0.0/12"),
 		netip.MustParsePrefix("192.0.0.0/24"),
 		netip.MustParsePrefix("192.0.2.0/24"),
+		netip.MustParsePrefix("192.88.99.0/24"),
 		netip.MustParsePrefix("192.168.0.0/16"),
 		netip.MustParsePrefix("198.18.0.0/15"),
 		netip.MustParsePrefix("198.51.100.0/24"),
@@ -280,9 +289,11 @@ func AgentCoreBrowserRequiresExplicitAllow(host string) bool {
 		netip.MustParsePrefix("240.0.0.0/4"),
 		netip.MustParsePrefix("::/128"),
 		netip.MustParsePrefix("::1/128"),
+		netip.MustParsePrefix("64:ff9b::/96"),
 		netip.MustParsePrefix("64:ff9b:1::/48"),
 		netip.MustParsePrefix("100::/64"),
 		netip.MustParsePrefix("2001:db8::/32"),
+		netip.MustParsePrefix("2002::/16"),
 		netip.MustParsePrefix("fc00::/7"),
 		netip.MustParsePrefix("fe80::/10"),
 		netip.MustParsePrefix("ff00::/8"),

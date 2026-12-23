@@ -473,6 +473,13 @@ func fakeCDPServerWithHook(t *testing.T, failMethod string, hook func(string, ma
 					continue
 				}
 				var value any = map[string]any{"url": "https://example.com/after", "title": "Example"}
+				if strings.Contains(expr, "responseStatus") && failMethod != "Runtime.evaluate.noStatus" {
+					status := http.StatusNotFound
+					if strings.Contains(expr, "document.querySelector") {
+						status = http.StatusInternalServerError
+					}
+					value.(map[string]any)["http_status"] = status
+				}
 				if delayedCommit && !committed {
 					value.(map[string]any)["url"] = "https://example.com/before"
 				}
@@ -746,20 +753,55 @@ func TestHostPolicyIPAddresses(t *testing.T) {
 		API:          &fakeAgentCoreAPI{},
 		Region:       "us-east-1",
 		Credentials:  testCreds(),
-		AllowedHosts: []string{"127.0.0.1", "10.0.0.1", "foo.10.0.0.1", "[2001:0db8::1]"},
+		AllowedHosts: []string{"127.0.0.1", "10.0.0.1", "foo.10.0.0.1", "[2001:0db8::1]", "64:ff9b::7f00:1"},
 		DeniedHosts:  []string{"10.0.0.1"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, stage := range []URLStage{URLStageNavigate, URLStageRequest, URLStageCurrent, URLStageFinal} {
-		for _, host := range []string{"127.0.0.1", "[2001:db8::1]", "foo.10.0.0.1"} {
+		for _, host := range []string{"127.0.0.1", "[2001:db8::1]", "foo.10.0.0.1", "[64:ff9b::127.0.0.1]"} {
 			if err := bt.checkURL(t.Context(), "https://"+host, stage); err != nil {
 				t.Errorf("%s rejected %s: %v", stage, host, err)
 			}
 		}
-		for _, host := range []string{"foo.127.0.0.1", "10.0.0.1", "[::ffff:10.0.0.1]"} {
+		for _, host := range []string{"foo.127.0.0.1", "10.0.0.1", "[::ffff:10.0.0.1]", "[64:ff9b::127.0.0.2]"} {
 			if err := bt.checkURL(t.Context(), "https://"+host, stage); err == nil {
+				t.Errorf("%s accepted %s", stage, host)
+			}
+		}
+	}
+}
+
+func TestHostPolicyIDNA(t *testing.T) {
+	t.Parallel()
+	cfg := Config{
+		API:          &fakeAgentCoreAPI{},
+		Region:       "us-east-1",
+		Credentials:  testCreds(),
+		AllowedHosts: []string{"exämple.com"},
+		DeniedHosts:  []string{"example.com", "bad.exämple.com"},
+	}
+	allowed, err := newBrowserTool(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.AllowedHosts = nil
+	cfg.AllowUnrestrictedDNS = true
+	unrestricted, err := newBrowserTool(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stage := range []URLStage{URLStageNavigate, URLStageRequest, URLStageCurrent, URLStageFinal} {
+		for _, host := range []string{"exämple.com", "sub.xn--exmple-cua.com"} {
+			if err := allowed.checkURL(t.Context(), "https://"+host, stage); err != nil {
+				t.Errorf("%s rejected %s: %v", stage, host, err)
+			}
+		}
+		for _, host := range []string{
+			"ｅｘａｍｐｌｅ.com", "bad.xn--exmple-cua.com", "bad\u200dname.com", "１２７。０。０。１", "１２７。１",
+		} {
+			if err := unrestricted.checkURL(t.Context(), "https://"+host, stage); err == nil {
 				t.Errorf("%s accepted %s", stage, host)
 			}
 		}
@@ -936,6 +978,10 @@ func TestHostPolicyRejectsLocalTargetsByDefault(t *testing.T) {
 		"https://169.254.169.254/latest/meta-data",
 		"https://10.0.0.1",
 		"https://[fc00::1]",
+		"https://[64:ff9b::7f00:1]",
+		"https://[64:ff9b::a00:1]",
+		"https://[2002:7f00:1::1]",
+		"https://192.88.99.1",
 	} {
 		if err := bt.checkURL(context.Background(), rawURL, URLStageNavigate); err == nil {
 			t.Fatalf("expected local target rejection for %s", rawURL)

@@ -77,9 +77,22 @@ type runtimeExceptionDetails struct {
 }
 
 type pageMetadata struct {
-	URL   string `json:"url"`
-	Title string `json:"title"`
+	URL        string `json:"url"`
+	Title      string `json:"title"`
+	HTTPStatus int    `json:"http_status"`
 }
+
+// Read the current document's status alongside its URL, including after redirects.
+const pageMetadataExpression = `(() => {
+    const page = {url: location.href, title: document.title};
+    try {
+        const status = performance.getEntriesByType("navigation")[0]?.responseStatus;
+        if (Number.isInteger(status) && status >= 100 && status <= 599) page.http_status = status;
+    } catch {
+        // A page can disable the timing API.
+    }
+    return page;
+})()`
 
 type frameNavigated struct {
 	Frame struct {
@@ -90,9 +103,9 @@ type frameNavigated struct {
 }
 
 type textResult struct {
+	pageMetadata
+
 	Text      string `json:"text"`
-	URL       string `json:"url"`
-	Title     string `json:"title"`
 	Truncated bool   `json:"truncated"`
 }
 
@@ -339,7 +352,7 @@ if (truncated) {
     }
     text = new TextDecoder().decode(bytes.subarray(0, end));
 }
-return {text, url: location.href, title: document.title, truncated};
+return {text, truncated, ...` + pageMetadataExpression + `};
 })()`
 	raw, err := c.call(ctx, "Runtime.evaluate", map[string]any{
 		cdpKeyExpression:    expr,
@@ -361,7 +374,7 @@ func (c *cdpConn) pageMetadata(ctx context.Context) (*pageMetadata, error) {
 		return nil, err
 	}
 	raw, err := c.call(ctx, "Runtime.evaluate", map[string]any{
-		cdpKeyExpression:    `({url: location.href, title: document.title})`,
+		cdpKeyExpression:    pageMetadataExpression,
 		cdpKeyReturnByValue: true,
 	}, sessionID)
 	if err != nil {

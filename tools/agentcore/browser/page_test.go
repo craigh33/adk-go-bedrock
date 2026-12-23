@@ -112,6 +112,9 @@ func TestBrowsePageReadsAndCapturesInOneSession(t *testing.T) {
 		out["text"] != "hello world" || out["truncated"] != false || !selected.Load() {
 		t.Errorf("unexpected page result: %v (selected = %v)", out, selected.Load())
 	}
+	if out["http_status"] != float64(http.StatusInternalServerError) {
+		t.Errorf("expected the HTTP status of the extracted document, got %v", out["http_status"])
+	}
 	wantScreenshot := map[string]any{"file_name": "page.jpg", "version": float64(version), "mime_type": mimeTypeJPEG}
 	if !reflect.DeepEqual(out["screenshot"], wantScreenshot) {
 		t.Errorf("screenshot = %v, want %v", out["screenshot"], wantScreenshot)
@@ -129,6 +132,37 @@ func TestBrowsePageReadsAndCapturesInOneSession(t *testing.T) {
 	}
 	if got := attaches.Load(); got != 1 {
 		t.Errorf("CDP attachments = %d, want 1", got)
+	}
+}
+
+func TestUnavailableHTTPStatus(t *testing.T) {
+	t.Parallel()
+	api := &fakeAgentCoreAPI{startOut: &bedrockagentcore.StartBrowserSessionOutput{
+		SessionId: aws.String("session-1"),
+		Streams:   browserStreams(fakeCDPServer(t, "Runtime.evaluate.noStatus")),
+	}}
+	interactive, err := New(
+		Config{API: api, Region: "us-east-1", Credentials: testCreds(), AllowedHosts: []string{"example.com"}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := browsePageTestContext{newFakeToolCtx(&fakeArtifacts{})}
+	page := newBrowsePageTestTool(t, api, nil)
+	for _, call := range []struct {
+		tool browsePageTestTool
+		args map[string]any
+	}{
+		{interactive.(*browserTool), map[string]any{"action": "navigate", "url": "https://example.com"}},
+		{page, map[string]any{"url": "https://example.com"}},
+	} {
+		out, err := call.tool.Run(ctx, call.args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, found := out["http_status"]; found || out["status"] != statusSuccess {
+			t.Errorf("%s returned %v", call.tool.Name(), out)
+		}
 	}
 }
 

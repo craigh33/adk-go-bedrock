@@ -1,4 +1,4 @@
-package codeinterpreter
+package agentcorecodeinterpreter
 
 import (
 	"context"

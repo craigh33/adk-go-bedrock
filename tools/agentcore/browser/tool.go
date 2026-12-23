@@ -172,7 +172,8 @@ func newFunctionDeclaration() *genai.FunctionDeclaration {
 	return &genai.FunctionDeclaration{
 		Name: ToolName,
 		Description: "Use the Browser session managed for this conversation. " +
-			"Call navigate with a URL to open a page. It starts a session if needed, so start is optional. " +
+			"Call navigate with a URL to open a page and get its HTTP status when available. " +
+			"It starts a session if needed, so start is optional. " +
 			"Use extract_text or screenshot after navigation and status to check the session. " +
 			"Run Browser actions one at a time and call stop when you have finished all requested Browser work.",
 		Parameters: &genai.Schema{

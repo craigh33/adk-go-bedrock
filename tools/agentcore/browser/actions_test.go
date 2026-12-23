@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -270,11 +271,16 @@ func TestNavigateStartsSessionAndUsesCDP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("navigate: %v", err)
 	}
-	if _, exists := out["session_id"]; exists {
-		t.Error("navigate result leaked the AWS Browser session ID")
+	want := map[string]any{
+		"action":             actionNavigate,
+		"browser_identifier": "aws.browser.v1",
+		"status":             statusSuccess,
+		"http_status":        http.StatusNotFound,
+		"url":                "https://example.com/after",
+		"title":              "Example",
 	}
-	if out["url"] != "https://example.com/after" || out["title"] != "Example" {
-		t.Errorf("metadata = url %v title %v", out["url"], out["title"])
+	if !maps.Equal(out, want) {
+		t.Errorf("navigate result = %v, want %v", out, want)
 	}
 	if attachCount.Load() != 1 {
 		t.Errorf("attach count = %d", attachCount.Load())

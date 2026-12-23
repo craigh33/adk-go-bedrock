@@ -21,6 +21,7 @@ type browsePageArgs struct {
 
 type browsePageResult struct {
 	Status     string              `json:"status"`
+	HTTPStatus int                 `json:"http_status,omitempty"`
 	URL        string              `json:"url"`
 	Title      string              `json:"title"`
 	Text       string              `json:"text"`
@@ -42,7 +43,7 @@ func NewPage(cfg Config) (tool.Tool, error) {
 	}
 	return functiontool.New(functiontool.Config{
 		Name: "browse_page",
-		Description: "Open a URL and return the visible text, page title, and final URL. " +
+		Description: "Open a URL and return visible text, title, final URL and HTTP status when available. " +
 			"Supply a screenshot filename to also save a full-page screenshot. " +
 			"The tool opens and stops its Browser session within the call.",
 	}, t.runPage)
@@ -100,11 +101,12 @@ func (t *browserTool) visitPage(
 		return browsePageResult{}, err
 	}
 	result := browsePageResult{
-		Status:    statusSuccess,
-		URL:       text.URL,
-		Title:     text.Title,
-		Text:      text.Text,
-		Truncated: text.Truncated,
+		Status:     statusSuccess,
+		HTTPStatus: text.HTTPStatus,
+		URL:        text.URL,
+		Title:      text.Title,
+		Text:       text.Text,
+		Truncated:  text.Truncated,
 	}
 	if file.name != "" {
 		_, version, err := t.savePageScreenshot(ctx, cdp, artifacts, file, true, nil)

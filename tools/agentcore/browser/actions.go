@@ -74,13 +74,17 @@ func (t *browserTool) runNavigate(
 		}
 		return nil, err
 	}
-	return map[string]any{
+	result := map[string]any{
 		resultKeyStatus:    statusSuccess,
 		paramAction:        actionNavigate,
 		resultKeyBrowserID: t.browserIdentifier,
 		paramURL:           meta.URL,
 		resultKeyTitle:     meta.Title,
-	}, nil
+	}
+	if meta.HTTPStatus != 0 {
+		result["http_status"] = meta.HTTPStatus
+	}
+	return result, nil
 }
 
 func (t *browserTool) navigateSessionPage(
@@ -444,7 +448,10 @@ func (t *browserTool) handleURLCheck(_ context.Context, check URLCheck) error {
 	if check.Stage == URLStageRequest && (u.Scheme == schemeData || u.Scheme == schemeBlob) {
 		return nil
 	}
-	host := browsermappers.AgentCoreBrowserNormalizeHost(u.Hostname())
+	host, err := browsermappers.AgentCoreBrowserNormalizeHost(u.Hostname())
+	if err != nil {
+		return fmt.Errorf("url: invalid host %q: %w", u.Hostname(), err)
+	}
 	if browsermappers.AgentCoreBrowserHostMatches(t.deniedHosts, host) {
 		return fmt.Errorf("url: host %q is denied", host)
 	}

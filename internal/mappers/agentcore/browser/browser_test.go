@@ -117,6 +117,8 @@ func TestAgentCoreBrowserHostMapping(t *testing.T) {
 	t.Parallel()
 	for _, host := range []string{
 		"*", "example.*", "*.*.example.com", "*..example.com", "example.com..", "", "  ", "*.", "[::1", "[[::1]]", "fe80::1%",
+		"bad\u200dname.com", "foo。．example.com", "example。com。。", "xn--.com",
+		strings.Repeat("a", 64) + ".com", strings.Repeat("a.", 127) + "com",
 	} {
 		if _, err := AgentCoreBrowserNormalizeHosts("AllowedHosts", []string{host}); err == nil {
 			t.Errorf("expected invalid host error for %q", host)
@@ -132,7 +134,10 @@ func TestAgentCoreBrowserHostMapping(t *testing.T) {
 	if !AgentCoreBrowserHostMatches(normalized, "sub.example.com") {
 		t.Fatal("expected subdomain match")
 	}
-	for _, host := range []string{"localhost", "127.0.0.1", "0x7f.0.0.1", "2001:db8::1"} {
+	for _, host := range []string{
+		"localhost", "127.0.0.1", "0x7f.0.0.1", "2001:db8::1",
+		"64:ff9b::7f00:1", "64:ff9b::a00:1", "2002:7f00:1::1", "192.88.99.1",
+	} {
 		if !AgentCoreBrowserRequiresExplicitAllow(host) {
 			t.Errorf("expected %q to require an explicit allow", host)
 		}
@@ -151,6 +156,11 @@ func TestAgentCoreBrowserHostMatches(t *testing.T) {
 	}{
 		{"*.Example.COM.", "Sub.example.com.", true},
 		{"example.com", "otherexample.com", false},
+		{"example.com", "ｅｘａｍｐｌｅ。com。", true},
+		{"*.exämple.com", "sub.xn--exmple-cua.com", true},
+		{"xn--exmple-cua.com", "EXÄMPLE.com.", true},
+		{"exämple.com", "otherexämple.com", false},
+		{"127.0.0.1", "foo.１２７。０。０。１", false},
 		{"127.0.0.1", "127.0.0.1", true},
 		{"127.0.0.1", "foo.127.0.0.1", false},
 		{"169.254.169.254", "foo.169.254.169.254", false},
@@ -166,7 +176,11 @@ func TestAgentCoreBrowserHostMatches(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := AgentCoreBrowserHostMatches(patterns, AgentCoreBrowserNormalizeHost(tc.host)); got != tc.want {
+		host, err := AgentCoreBrowserNormalizeHost(tc.host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := AgentCoreBrowserHostMatches(patterns, host); got != tc.want {
 			t.Errorf("pattern %q matched %q = %v, want %v", tc.pattern, tc.host, got, tc.want)
 		}
 	}

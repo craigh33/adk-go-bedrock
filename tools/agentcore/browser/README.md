@@ -51,6 +51,8 @@ The tool is named `agentcore_browser`. Each call selects an `action`.
 
 The tool manages one Browser session per ADK conversation and keeps the AgentCore session identifier internally. This state lives in memory for the lifetime of the tool instance. Run dependent actions in sequence. Wait for `navigate` to finish before extracting text or taking a screenshot, and call `stop` after the requested work is complete.
 
+For both `navigate` and `browse_page`, `status: "success"` means the tool completed. Check `http_status` for the current document’s HTTP response code, including errors such as 404 or 500. The value comes from the page’s navigation timing entry. Fragment changes retain the document’s original status. The field is omitted when unavailable.
+
 The tool uses AgentCore session APIs plus the automation stream. It only exposes the actions above; it does not expose raw CDP, mouse, keyboard, or arbitrary browser protocol access.
 
 ## Configuration
@@ -73,6 +75,14 @@ Zero values select the defaults below unless noted otherwise. Negative timeouts 
 | `MaxTextBytes` | `64 KiB` | Maximum extracted visible text size. |
 | `MaxScreenshotBytes` | `16 MiB` | Maximum decoded screenshot artifact size. |
 | `WaitUntil` | `load` | Navigation wait mode: `load`, `dom_content_loaded`, or `none`. |
+
+### Host policy and limits
+
+Host filtering is best effort. During `browse_page`, `navigate`, `extract_text` and `screenshot`, the tool intercepts HTTP(S) requests on the attached page. Interception ends when the action closes its connection. It does not cover activity between actions, popups, out-of-process iframes or workers. Current and final URL checks can prevent returning content or saving an artifact, but cannot undo a request. Use network-level egress controls when destinations must be restricted.
+
+The built-in policy compares DNS names in ASCII form using IDNA, so Unicode and Punycode spellings match. It does not resolve DNS locally. Include the hosts needed for scripts, images and API calls in `AllowedHosts`. Browser-local `data:` and `blob:` requests are allowed.
+
+With an empty `AllowedHosts`, public IP literals are allowed. DNS names require `AllowUnrestrictedDNS`, which can expose private resources reachable by the browser. Localhost, non-public IPs, legacy IPv4 spellings, NAT64 and 6to4 ranges require explicit entries even with that option enabled.
 
 ### URL Middleware
 
@@ -123,8 +133,6 @@ AuthHandler: func(ctx context.Context, challenge browser.AuthChallenge) (browser
 `Dialer` accepts any `WebSocketDialer` with Coder WebSocket's `Dial` signature. Its `DialOptions.HTTPHeader` contains the SigV4-signed headers, making proxying, observability, and custom TLS behavior injectable without exposing CDP through the ADK tool.
 
 By default sessions use `aws.browser.v1` and a 900 second timeout. `wait_until: "none"` waits only for the main frame's navigation commit, not a document lifecycle event, before returning page metadata. `NavigationTimeout` bounds the AgentCore lookup, WebSocket/CDP work, lifecycle and selector waits, and artifact save performed by `navigate`, `extract_text`, and `screenshot`. Screenshot payloads are bounded before and after base64 decoding and immediately before artifact storage. The automation WebSocket also has an internal read limit derived from the configured text and screenshot bounds.
-
-`AllowedHosts` and `DeniedHosts` apply to all HTTP(S) page and subresource requests while `navigate`, `extract_text`, and `screenshot` run, as well as the current URL before text is returned or an artifact is saved; deny rules win. Browser-local schemes such as `data:` and `blob:` are allowed. With an empty `AllowedHosts` list, DNS hostnames are rejected unless `AllowUnrestrictedDNS` is explicitly enabled; public IP literals remain allowed, while localhost, non-public IP literals, and legacy IPv4 spellings require an explicit allowlist entry. DNS names are matched lexically rather than resolved locally because AgentCore, including VPC-connected browsers, may resolve them differently. Enabling unrestricted DNS may allow access to private resources reachable by the browser. Prefer an explicit `AllowedHosts` list and include any HTTP(S) hosts needed for scripts, styles, images, or API calls.
 
 Browser sessions are billable until explicitly stopped or their session timeout expires. Keep `SessionTimeoutSeconds` no longer than the workflow needs (AgentCore allows up to 28,800 seconds) and call `stop` when work is complete.
 

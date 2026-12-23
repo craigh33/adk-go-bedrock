@@ -140,6 +140,9 @@ type Config struct {
 	ViewportWidth         int32
 	ViewportHeight        int32
 
+	// Host checks cover explicit and observed URLs and requests intercepted on the
+	// attached page during an action. Other targets and activity between actions
+	// require network-level controls.
 	AllowedHosts []string
 	DeniedHosts  []string
 	// AllowUnrestrictedDNS permits DNS hostnames when AllowedHosts is empty.
