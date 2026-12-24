@@ -1,14 +1,12 @@
 package agentcoresession
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"iter"
 	"maps"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -176,15 +174,11 @@ func (s *service) Get(ctx context.Context, req *session.GetRequest) (*session.Ge
 	if err != nil {
 		return nil, err
 	}
-	var events []*session.Event
-	if !req.ExcludeEvents {
-		events, err = s.loadEvents(ctx, req.SessionID)
-		if err != nil {
-			return nil, err
-		}
-		replayState(storedState, events)
-		events = filterEvents(events, req.After, req.NumRecentEvents)
+	events, err := s.loadEvents(ctx, req.SessionID)
+	if err != nil {
+		return nil, err
 	}
+	replayState(storedState, events)
 
 	shared, err := s.sharedState(ctx, req.AppName, req.UserID)
 	if err != nil {
@@ -194,6 +188,11 @@ func (s *service) Get(ctx context.Context, req *session.GetRequest) (*session.Ge
 	maps.Copy(state, storedState)
 	maps.Copy(state, shared)
 
+	if req.ExcludeEvents {
+		events = nil
+	} else {
+		events = filterEvents(events, req.After, req.NumRecentEvents)
+	}
 	return &session.GetResponse{
 		Session: newLocalSession(req.AppName, req.UserID, req.SessionID, state, storedState, events, remote.updatedAt),
 	}, nil
@@ -429,13 +428,7 @@ func (s *service) listAllSessions(ctx context.Context) ([]*remoteSession, error)
 		}
 		token = out.NextToken
 	}
-	slices.SortFunc(remotes, func(a, b *remoteSession) int {
-		return cmp.Or(
-			a.updatedAt.Compare(b.updatedAt),
-			strings.Compare(a.userID, b.userID),
-			strings.Compare(a.id, b.id),
-		)
-	})
+	sort.SliceStable(remotes, func(i, j int) bool { return remotes[i].updatedAt.Before(remotes[j].updatedAt) })
 	return remotes, nil
 }
 

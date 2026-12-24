@@ -10,7 +10,7 @@ Thank you for investing time in this project. Contributions are welcome through 
 
 ## Development setup
 
-- Use the Go version specified in [`go.mod`](go.mod).
+- **Go**: match `go.mod` (see [`go.mod`](go.mod); currently Go 1.25+).
 - **Clone** the repository and work on a branch off `main`.
 
 ### Homebrew Bundle (macOS)

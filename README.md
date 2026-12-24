@@ -14,7 +14,7 @@
 
 ## Requirements
 
-- **Go** 1.26.12 or later (see [`go.mod`](go.mod))
+- **Go** 1.25+ (aligned with `google.golang.org/adk/v2`)
 - **AWS account** with Bedrock model access in your chosen region
 - **Credentials** via the default AWS chain ([environment variables](https://docs.aws.amazon.com/cli/v1/userguide/cli-configure-envvars.html), shared config, IAM role, etc.)
 - A **region** where Bedrock is available: `AWS_REGION`, or `region` in `~/.aws/config` for your profile

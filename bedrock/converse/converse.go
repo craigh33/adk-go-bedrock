@@ -252,8 +252,7 @@ func (m *Model) Name() string {
 	return m.modelID
 }
 
-// Capabilities lets ADK use its structured output tool when an agent also
-// has tools. The Converse mapper does not send a native response schema.
+// Capabilities reports the optional ADK features supported by Converse.
 func (m *Model) Capabilities() model.Capabilities {
 	return model.Capabilities{}
 }

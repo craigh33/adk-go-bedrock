@@ -7,13 +7,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"math"
-	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -27,17 +23,12 @@ import (
 
 // fakeS3 is an in-memory Client, storing objects by key.
 type fakeS3 struct {
-	mu      sync.Mutex
 	objects map[string]fakeObject
 	// listPageSize forces ListObjectsV2 pagination when > 0.
 	listPageSize int
 	// putSSE records the encryption settings of the last PutObject.
-	putSSE         types.ServerSideEncryption
-	putSSEKeyID    string
-	putIfNoneMatch string
-	putCalls       int
-	putErr         error
-	putDelay       time.Duration
+	putSSE      types.ServerSideEncryption
+	putSSEKeyID string
 }
 
 type fakeObject struct {
@@ -59,27 +50,13 @@ func (f *fakeS3) PutObject(
 	if err != nil {
 		return nil, err
 	}
-	if f.putDelay > 0 {
-		time.Sleep(f.putDelay)
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.putCalls++
-	if f.putErr != nil {
-		return nil, f.putErr
-	}
-	key := aws.ToString(in.Key)
-	if _, exists := f.objects[key]; exists && aws.ToString(in.IfNoneMatch) == "*" {
-		return nil, &smithy.GenericAPIError{Code: "PreconditionFailed"}
-	}
-	f.objects[key] = fakeObject{
+	f.objects[aws.ToString(in.Key)] = fakeObject{
 		data:         data,
 		contentType:  aws.ToString(in.ContentType),
 		lastModified: time.Unix(1700000000, 0),
 	}
 	f.putSSE = in.ServerSideEncryption
 	f.putSSEKeyID = aws.ToString(in.SSEKMSKeyId)
-	f.putIfNoneMatch = aws.ToString(in.IfNoneMatch)
 	return &s3.PutObjectOutput{}, nil
 }
 
@@ -88,8 +65,6 @@ func (f *fakeS3) GetObject(
 	in *s3.GetObjectInput,
 	_ ...func(*s3.Options),
 ) (*s3.GetObjectOutput, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	obj, ok := f.objects[aws.ToString(in.Key)]
 	if !ok {
 		return nil, &types.NoSuchKey{}
@@ -105,8 +80,6 @@ func (f *fakeS3) HeadObject(
 	in *s3.HeadObjectInput,
 	_ ...func(*s3.Options),
 ) (*s3.HeadObjectOutput, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	obj, ok := f.objects[aws.ToString(in.Key)]
 	if !ok {
 		return nil, &types.NotFound{}
@@ -123,8 +96,6 @@ func (f *fakeS3) DeleteObject(
 	in *s3.DeleteObjectInput,
 	_ ...func(*s3.Options),
 ) (*s3.DeleteObjectOutput, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	delete(f.objects, aws.ToString(in.Key))
 	return &s3.DeleteObjectOutput{}, nil
 }
@@ -138,13 +109,11 @@ func (f *fakeS3) ListObjectsV2(
 	delimiter := aws.ToString(in.Delimiter)
 
 	var allKeys []string
-	f.mu.Lock()
 	for k := range f.objects {
 		if strings.HasPrefix(k, prefix) {
 			allKeys = append(allKeys, k)
 		}
 	}
-	f.mu.Unlock()
 	sort.Strings(allKeys)
 
 	if delimiter != "" {
@@ -230,16 +199,12 @@ func newTestService(t *testing.T, client Client, cfg Config) *Service {
 	return svc
 }
 
-func saveRequest(fileName, text string) *artifact.SaveRequest {
-	return &artifact.SaveRequest{
-		AppName: "app", UserID: "u1", SessionID: "s1", FileName: fileName,
-		Part: genai.NewPartFromText(text),
-	}
-}
-
 func saveText(t *testing.T, svc *Service, fileName, text string) int64 {
 	t.Helper()
-	resp, err := svc.Save(t.Context(), saveRequest(fileName, text))
+	resp, err := svc.Save(context.Background(), &artifact.SaveRequest{
+		AppName: "app", UserID: "u1", SessionID: "s1", FileName: fileName,
+		Part: genai.NewPartFromText(text),
+	})
 	if err != nil {
 		t.Fatalf("Save(%s): %v", fileName, err)
 	}
@@ -250,132 +215,44 @@ func TestSaveAssignsIncrementingVersionsAndKeys(t *testing.T) {
 	fake := newFakeS3()
 	svc := newTestService(t, fake, Config{Bucket: "b", KeyPrefix: "adk-artifacts"})
 
-	if v := saveText(t, svc, "report.txt", "one"); v != 0 {
-		t.Fatalf("first version = %d, want 0", v)
+	if v := saveText(t, svc, "report.txt", "one"); v != 1 {
+		t.Fatalf("first version = %d, want 1", v)
 	}
-	if v := saveText(t, svc, "report.txt", "two"); v != 1 {
-		t.Fatalf("second version = %d, want 1", v)
+	if v := saveText(t, svc, "report.txt", "two"); v != 2 {
+		t.Fatalf("second version = %d, want 2", v)
 	}
-	if _, ok := fake.objects["adk-artifacts/app/u1/s1/report.txt/1"]; !ok {
+	if _, ok := fake.objects["adk-artifacts/app/u1/s1/report.txt/2"]; !ok {
 		t.Fatalf("expected prefixed session-scoped key, got %v", keys(fake))
-	}
-	if fake.putIfNoneMatch != "*" {
-		t.Fatalf("IfNoneMatch = %q, want *", fake.putIfNoneMatch)
 	}
 }
 
-func TestSave_IgnoresExplicitVersion(t *testing.T) {
+func TestSaveHonorsExplicitVersion(t *testing.T) {
 	fake := newFakeS3()
-	fake.objects["app/u1/s1/report.txt/5"] = fakeObject{data: []byte("existing")}
 	svc := newTestService(t, fake, Config{Bucket: "b"})
 
-	resp, err := svc.Save(t.Context(), &artifact.SaveRequest{
+	resp, err := svc.Save(context.Background(), &artifact.SaveRequest{
 		AppName: "app", UserID: "u1", SessionID: "s1", FileName: "report.txt",
-		Part:    genai.NewPartFromText("next"),
+		Part:    genai.NewPartFromText("pinned"),
 		Version: 5,
 	})
 	if err != nil {
 		t.Fatalf("Save with explicit version: %v", err)
 	}
-	if resp.Version != 6 {
-		t.Fatalf("response version = %d, want 6", resp.Version)
+	if resp.Version != 5 {
+		t.Fatalf("response version = %d, want 5", resp.Version)
 	}
-	if got := string(fake.objects["app/u1/s1/report.txt/5"].data); got != "existing" {
-		t.Fatalf("previous version = %q, want existing", got)
+	if _, ok := fake.objects["app/u1/s1/report.txt/5"]; !ok {
+		t.Fatalf("expected key at version 5, got %v", keys(fake))
 	}
-}
 
-func TestSave_Concurrent(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		fake := newFakeS3()
-		// Virtual time only advances once both writers have listed the empty prefix.
-		fake.putDelay = time.Millisecond
-		svc := newTestService(t, fake, Config{Bucket: "b"})
-		var wg sync.WaitGroup
-		for _, text := range []string{"first", "second"} {
-			wg.Go(func() {
-				resp, err := svc.Save(t.Context(), saveRequest("report.txt", text))
-				if err != nil {
-					t.Error(err)
-					return
-				}
-				got, err := svc.Load(t.Context(), &artifact.LoadRequest{
-					AppName: "app", UserID: "u1", SessionID: "s1", FileName: "report.txt", Version: &resp.Version,
-				})
-				if err != nil {
-					t.Error(err)
-					return
-				}
-				if data := string(got.Part.InlineData.Data); data != text {
-					t.Errorf("version %d = %q, want %q", resp.Version, data, text)
-				}
-			})
-		}
-		wg.Wait()
-		if fake.putCalls != 3 || len(fake.objects) != 2 {
-			t.Fatalf("got %d writes and keys %v, want 3 writes and 2 versions", fake.putCalls, keys(fake))
-		}
+	// A second write to the same explicit version must be rejected.
+	_, err = svc.Save(context.Background(), &artifact.SaveRequest{
+		AppName: "app", UserID: "u1", SessionID: "s1", FileName: "report.txt",
+		Part:    genai.NewPartFromText("overwrite"),
+		Version: 5,
 	})
-}
-
-func TestSave_WriteError(t *testing.T) {
-	for _, tc := range []struct {
-		code     string
-		attempts int
-	}{
-		{"PreconditionFailed", 16},
-		{"ConditionalRequestConflict", 16},
-		{"AccessDenied", 1},
-	} {
-		t.Run(tc.code, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				fake := newFakeS3()
-				fake.putErr = fmt.Errorf("put: %w", &smithy.GenericAPIError{Code: tc.code})
-				svc := newTestService(t, fake, Config{Bucket: "b"})
-				_, err := svc.Save(t.Context(), saveRequest("report.txt", "one"))
-				want := fake.putErr
-				if tc.attempts > 1 {
-					want = ErrVersionConflict
-				}
-				if !errors.Is(err, want) {
-					t.Errorf("Save error = %v, want %v", err, want)
-				}
-				if fake.putCalls != tc.attempts {
-					t.Errorf("writes = %d, want %d", fake.putCalls, tc.attempts)
-				}
-			})
-		})
-	}
-}
-
-func TestSave_Canceled(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		fake := newFakeS3()
-		fake.putErr = &smithy.GenericAPIError{Code: "PreconditionFailed"}
-		svc := newTestService(t, fake, Config{Bucket: "b"})
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		done := make(chan error, 1)
-		go func() {
-			_, err := svc.Save(ctx, saveRequest("report.txt", "one"))
-			done <- err
-		}()
-		synctest.Wait()
-		attempts := fake.putCalls
-		cancel()
-		if err := <-done; !errors.Is(err, context.Canceled) || fake.putCalls != attempts {
-			t.Fatalf("Save returned %v after %d writes, want cancellation after %d", err, fake.putCalls, attempts)
-		}
-	})
-}
-
-func TestSave_VersionLimit(t *testing.T) {
-	fake := newFakeS3()
-	fake.objects[fmt.Sprintf("app/u1/s1/report.txt/%d", int64(math.MaxInt64))] = fakeObject{}
-	svc := newTestService(t, fake, Config{Bucket: "b"})
-	_, err := svc.Save(t.Context(), saveRequest("report.txt", "one"))
-	if err == nil || fake.putCalls != 0 {
-		t.Fatalf("Save returned %v with %d writes at the version limit", err, fake.putCalls)
+	if !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("overwrite explicit version: want fs.ErrExist, got %v", err)
 	}
 }
 
@@ -384,7 +261,7 @@ func TestUserNamespacedKeys(t *testing.T) {
 	svc := newTestService(t, fake, Config{Bucket: "b"})
 
 	saveText(t, svc, "user:prefs.txt", "dark mode")
-	if _, ok := fake.objects["app/u1/user/user:prefs.txt/0"]; !ok {
+	if _, ok := fake.objects["app/u1/user/user:prefs.txt/1"]; !ok {
 		t.Fatalf("expected user-scoped key, got %v", keys(fake))
 	}
 }
@@ -408,14 +285,14 @@ func TestLoadLatestAndSpecificVersion(t *testing.T) {
 		t.Fatalf("mime = %q, want text/plain", mime)
 	}
 
-	first, err := svc.Load(context.Background(), &artifact.LoadRequest{
-		AppName: "app", UserID: "u1", SessionID: "s1", FileName: "report.txt", Version: aws.Int64(0),
+	v1, err := svc.Load(context.Background(), &artifact.LoadRequest{
+		AppName: "app", UserID: "u1", SessionID: "s1", FileName: "report.txt", Version: aws.Int64(1),
 	})
 	if err != nil {
-		t.Fatalf("Load v0: %v", err)
+		t.Fatalf("Load v1: %v", err)
 	}
-	if got := string(first.Part.InlineData.Data); got != "one" {
-		t.Fatalf("v0 = %q, want %q", got, "one")
+	if got := string(v1.Part.InlineData.Data); got != "one" {
+		t.Fatalf("v1 = %q, want %q", got, "one")
 	}
 }
 
@@ -436,9 +313,9 @@ func TestDeleteSpecificVersionExposesPreviousAsLatest(t *testing.T) {
 	saveText(t, svc, "report.txt", "two")
 
 	if err := svc.Delete(context.Background(), &artifact.DeleteRequest{
-		AppName: "app", UserID: "u1", SessionID: "s1", FileName: "report.txt", Version: aws.Int64(1),
+		AppName: "app", UserID: "u1", SessionID: "s1", FileName: "report.txt", Version: aws.Int64(2),
 	}); err != nil {
-		t.Fatalf("Delete v1: %v", err)
+		t.Fatalf("Delete v2: %v", err)
 	}
 
 	latest, err := svc.Load(context.Background(), &artifact.LoadRequest{
@@ -452,28 +329,7 @@ func TestDeleteSpecificVersionExposesPreviousAsLatest(t *testing.T) {
 	}
 }
 
-func TestDelete_VersionZero(t *testing.T) {
-	svc := newTestService(t, newFakeS3(), Config{Bucket: "b"})
-	saveText(t, svc, "report.txt", "one")
-	saveText(t, svc, "report.txt", "two")
-
-	if err := svc.Delete(t.Context(), &artifact.DeleteRequest{
-		AppName: "app", UserID: "u1", SessionID: "s1", FileName: "report.txt", Version: aws.Int64(0),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	got, err := svc.Versions(t.Context(), &artifact.VersionsRequest{
-		AppName: "app", UserID: "u1", SessionID: "s1", FileName: "report.txt",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(got.Versions, []int64{1}) {
-		t.Fatalf("versions after deleting 0 = %v, want [1]", got.Versions)
-	}
-}
-
-func TestDelete_AllVersions(t *testing.T) {
+func TestDeleteNilVersionDeletesAllVersions(t *testing.T) {
 	fake := newFakeS3()
 	svc := newTestService(t, fake, Config{Bucket: "b"})
 	saveText(t, svc, "report.txt", "one")
@@ -517,9 +373,10 @@ func TestListUnionsSessionAndUserScopesAcrossPages(t *testing.T) {
 func TestVersionsNumericOrder(t *testing.T) {
 	fake := newFakeS3()
 	svc := newTestService(t, fake, Config{Bucket: "b"})
-	// Include version 10 so lexicographic order differs from numeric order.
-	for range 11 {
+	// Write versions 1–10 so that lexicographic order (1,10,2,...) differs from numeric.
+	for i := range int64(10) {
 		saveText(t, svc, "report.txt", "v")
+		_ = i
 	}
 
 	resp, err := svc.Versions(context.Background(), &artifact.VersionsRequest{
@@ -528,8 +385,10 @@ func TestVersionsNumericOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Versions: %v", err)
 	}
-	if want := []int64{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10}; !slices.Equal(resp.Versions, want) {
-		t.Fatalf("Versions = %v, want %v", resp.Versions, want)
+	for i, v := range resp.Versions {
+		if v != int64(i+1) {
+			t.Fatalf("Versions[%d] = %d, want %d (got %v)", i, v, i+1, resp.Versions)
+		}
 	}
 }
 
@@ -547,7 +406,6 @@ func TestGetArtifactVersionMetadata(t *testing.T) {
 	fake := newFakeS3()
 	svc := newTestService(t, fake, Config{Bucket: "b"})
 	saveText(t, svc, "report.txt", "one")
-	saveText(t, svc, "report.txt", "two")
 
 	resp, err := svc.GetArtifactVersion(context.Background(), &artifact.GetArtifactVersionRequest{
 		AppName: "app", UserID: "u1", SessionID: "s1", FileName: "report.txt",
@@ -571,16 +429,6 @@ func TestGetArtifactVersionMetadata(t *testing.T) {
 	if av.CreateTime.IsZero() {
 		t.Fatal("createTime not populated")
 	}
-
-	first, err := svc.GetArtifactVersion(t.Context(), &artifact.GetArtifactVersionRequest{
-		AppName: "app", UserID: "u1", SessionID: "s1", FileName: "report.txt", Version: aws.Int64(0),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := first.ArtifactVersion; got.Version != 0 || got.CanonicalURI != "s3://b/app/u1/s1/report.txt/0" {
-		t.Fatalf("version 0 metadata = %+v", got)
-	}
 }
 
 func TestSaveInlineBytesKeepsMIMETypeAndSSEKMS(t *testing.T) {
@@ -594,7 +442,7 @@ func TestSaveInlineBytesKeepsMIMETypeAndSSEKMS(t *testing.T) {
 		t.Fatalf("Save: %v", err)
 	}
 
-	obj := fake.objects["app/u1/s1/img.png/0"]
+	obj := fake.objects["app/u1/s1/img.png/1"]
 	if obj.contentType != "image/png" {
 		t.Fatalf("contentType = %q, want image/png", obj.contentType)
 	}

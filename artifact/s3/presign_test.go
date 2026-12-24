@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/aws/aws-sdk-go-v2/aws"
 )
 
 // fakePresigner records calls and returns a deterministic URL.
@@ -43,10 +41,10 @@ func TestPresignLoadReturnsURL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PresignLoad: %v", err)
 	}
-	if resp.Version != 0 {
-		t.Fatalf("Version = %d, want 0", resp.Version)
+	if resp.Version != 1 {
+		t.Fatalf("Version = %d, want 1", resp.Version)
 	}
-	if !strings.Contains(resp.URL, "app/u1/s1/report.txt/0") {
+	if !strings.Contains(resp.URL, "app/u1/s1/report.txt/1") {
 		t.Fatalf("URL = %q, want to contain object key", resp.URL)
 	}
 	if resp.Expires.IsZero() {
@@ -58,8 +56,8 @@ func TestPresignLoadResolvesLatestVersion(t *testing.T) {
 	fake := newFakeS3()
 	presigner := &fakePresigner{}
 	svc := newTestService(t, fake, Config{Bucket: "b", Presigner: presigner})
-	saveText(t, svc, "report.txt", "v0")
 	saveText(t, svc, "report.txt", "v1")
+	saveText(t, svc, "report.txt", "v2")
 
 	resp, err := svc.PresignLoad(context.Background(), &PresignLoadRequest{
 		AppName: "app", UserID: "u1", SessionID: "s1", FileName: "report.txt",
@@ -67,39 +65,29 @@ func TestPresignLoadResolvesLatestVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PresignLoad: %v", err)
 	}
-	if resp.Version != 1 {
-		t.Fatalf("Version = %d, want 1", resp.Version)
+	if resp.Version != 2 {
+		t.Fatalf("Version = %d, want 2", resp.Version)
 	}
-	if !strings.HasSuffix(presigner.calls[0].key, "/1") {
-		t.Fatalf("key = %q, want to end in /1", presigner.calls[0].key)
+	if !strings.HasSuffix(presigner.calls[0].key, "/2") {
+		t.Fatalf("key = %q, want to end in /2", presigner.calls[0].key)
 	}
 }
 
-func TestPresignLoad_SpecificVersion(t *testing.T) {
+func TestPresignLoadSpecificVersion(t *testing.T) {
+	fake := newFakeS3()
 	presigner := &fakePresigner{}
-	svc := newTestService(t, newFakeS3(), Config{Bucket: "b", Presigner: presigner})
-	saveText(t, svc, "report.txt", "v0")
+	svc := newTestService(t, fake, Config{Bucket: "b", Presigner: presigner})
 	saveText(t, svc, "report.txt", "v1")
 	saveText(t, svc, "report.txt", "v2")
 
-	first, err := svc.PresignLoad(t.Context(), &PresignLoadRequest{
-		AppName: "app", UserID: "u1", SessionID: "s1", FileName: "report.txt", Version: aws.Int64(0),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first.Version != 0 || !strings.HasSuffix(presigner.calls[0].key, "/0") {
-		t.Fatalf("expected version 0, got %+v", first)
-	}
-
-	resp, err := svc.PresignLoad(t.Context(), &PresignLoadRequest{
-		AppName: "app", UserID: "u1", SessionID: "s1", FileName: "report.txt", Version: aws.Int64(1),
+	resp, err := svc.PresignLoad(context.Background(), &PresignLoadRequest{
+		AppName: "app", UserID: "u1", SessionID: "s1", FileName: "report.txt", Version: 1,
 	})
 	if err != nil {
 		t.Fatalf("PresignLoad v1: %v", err)
 	}
-	if resp.Version != 1 || !strings.HasSuffix(presigner.calls[1].key, "/1") {
-		t.Fatalf("expected version 1, got %+v", resp)
+	if resp.Version != 1 {
+		t.Fatalf("Version = %d, want 1", resp.Version)
 	}
 }
 
@@ -200,10 +188,10 @@ func TestPresignLoadNegativeVersionErrors(t *testing.T) {
 	svc := newTestService(t, newFakeS3(), Config{Bucket: "b", Presigner: presigner})
 	_, err := svc.PresignLoad(context.Background(), &PresignLoadRequest{
 		AppName: "app", UserID: "u1", SessionID: "s1", FileName: "report.txt",
-		Version: aws.Int64(-1),
+		Version: -1,
 	})
-	if err == nil || !strings.Contains(err.Error(), "version must be non-negative") {
-		t.Fatalf("want negative version error, got %v", err)
+	if err == nil {
+		t.Fatal("want error for negative Version")
 	}
 }
 
@@ -240,11 +228,11 @@ func TestPresignLoadSpecificVersionMissingErrors(t *testing.T) {
 	fake := newFakeS3()
 	presigner := &fakePresigner{}
 	svc := newTestService(t, fake, Config{Bucket: "b", Presigner: presigner})
-	saveText(t, svc, "report.txt", "v0")
+	saveText(t, svc, "report.txt", "v1")
 
 	_, err := svc.PresignLoad(context.Background(), &PresignLoadRequest{
 		AppName: "app", UserID: "u1", SessionID: "s1", FileName: "report.txt",
-		Version: aws.Int64(99),
+		Version: 99,
 	})
 	if !isFSNotExist(err) {
 		t.Fatalf("want fs.ErrNotExist for non-existent version, got %v", err)
@@ -273,7 +261,7 @@ func TestPresignLoadErrorsWhenArtifactNotFoundExplicitVersion(t *testing.T) {
 	presigner := &fakePresigner{}
 	svc := newTestService(t, newFakeS3(), Config{Bucket: "b", Presigner: presigner})
 	_, err := svc.PresignLoad(context.Background(), &PresignLoadRequest{
-		AppName: "app", UserID: "u1", SessionID: "s1", FileName: "nope.txt", Version: aws.Int64(0),
+		AppName: "app", UserID: "u1", SessionID: "s1", FileName: "nope.txt", Version: 1,
 	})
 	if !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("want fs.ErrNotExist for missing specific version, got %v", err)

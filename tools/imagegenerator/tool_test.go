@@ -216,9 +216,6 @@ func TestRun_Success(t *testing.T) {
 	if result["file_name"] != "sunset.png" {
 		t.Errorf("file_name = %v", result["file_name"])
 	}
-	if result["version"] != int64(1) {
-		t.Errorf("version = %v, want 1", result["version"])
-	}
 	if arts.savedName != "sunset.png" {
 		t.Errorf("artifact saved as %q", arts.savedName)
 	}

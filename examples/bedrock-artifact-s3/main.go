@@ -80,7 +80,6 @@ func main() {
 	loaded, err := svc.Load(ctx, &artifact.LoadRequest{
 		AppName: "artifact-s3-example", UserID: "demo-user", SessionID: "demo-session",
 		FileName: "greeting.txt",
-		Version:  &saved.Version,
 	})
 	if err != nil {
 		log.Fatalf("load artifact: %v", err)
@@ -90,7 +89,6 @@ func main() {
 	signed, err := svc.PresignLoad(ctx, &s3artifact.PresignLoadRequest{
 		AppName: "artifact-s3-example", UserID: "demo-user", SessionID: "demo-session",
 		FileName: "greeting.txt",
-		Version:  &saved.Version,
 	})
 	if err != nil {
 		log.Fatalf("presign: %v", err)
