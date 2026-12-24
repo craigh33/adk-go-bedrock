@@ -188,7 +188,11 @@ func (s *service) Get(ctx context.Context, req *session.GetRequest) (*session.Ge
 	maps.Copy(state, storedState)
 	maps.Copy(state, shared)
 
-	events = filterEvents(events, req.After, req.NumRecentEvents)
+	if req.ExcludeEvents {
+		events = nil
+	} else {
+		events = filterEvents(events, req.After, req.NumRecentEvents)
+	}
 	return &session.GetResponse{
 		Session: newLocalSession(req.AppName, req.UserID, req.SessionID, state, storedState, events, remote.updatedAt),
 	}, nil

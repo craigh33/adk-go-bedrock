@@ -252,6 +252,11 @@ func (m *Model) Name() string {
 	return m.modelID
 }
 
+// Capabilities reports the optional ADK features supported by Converse.
+func (m *Model) Capabilities() model.Capabilities {
+	return model.Capabilities{}
+}
+
 // GenerateContent calls Bedrock Converse or ConverseStream.
 func (m *Model) GenerateContent(
 	ctx context.Context,

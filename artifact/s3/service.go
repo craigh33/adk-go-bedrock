@@ -140,7 +140,8 @@ func (s *Service) Save(ctx context.Context, req *artifact.SaveRequest) (*artifac
 // guards immutability via a HeadObject probe and returns [fs.ErrExist] if the
 // object is already present.
 func (s *Service) nextSaveVersion(ctx context.Context, req *artifact.SaveRequest) (int64, error) {
-	if req.Version == 0 {
+	version := req.Version //nolint:staticcheck // SA1019: preserve explicit versions for existing S3 callers.
+	if version == 0 {
 		existing, err := s.versions(ctx, &artifact.VersionsRequest{
 			AppName: req.AppName, UserID: req.UserID, SessionID: req.SessionID, FileName: req.FileName,
 		})
@@ -154,18 +155,18 @@ func (s *Service) nextSaveVersion(ctx context.Context, req *artifact.SaveRequest
 	}
 	// Explicit version: enforce immutability — refuse to overwrite an existing
 	// object so callers can't silently clobber stored data.
-	key := s.objectKey(req.AppName, req.UserID, req.SessionID, req.FileName, req.Version)
+	key := s.objectKey(req.AppName, req.UserID, req.SessionID, req.FileName, version)
 	_, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{
 		Bucket: aws.String(s.cfg.Bucket),
 		Key:    aws.String(key),
 	})
 	if err == nil {
-		return 0, fmt.Errorf("artifact %q version %d already exists: %w", req.FileName, req.Version, fs.ErrExist)
+		return 0, fmt.Errorf("artifact %q version %d already exists: %w", req.FileName, version, fs.ErrExist)
 	}
 	if !isNotFound(err) {
-		return 0, fmt.Errorf("failed to check artifact %q version %d: %w", req.FileName, req.Version, err)
+		return 0, fmt.Errorf("failed to check artifact %q version %d: %w", req.FileName, version, err)
 	}
-	return req.Version, nil
+	return version, nil
 }
 
 // partPayload extracts bytes + MIME type from a genai.Part the way ADK's
@@ -178,7 +179,7 @@ func partPayload(part *genai.Part) ([]byte, string) {
 	return []byte(part.Text), mimeTypePlain
 }
 
-// Load implements [artifact.Service]. Version 0 loads the latest version.
+// Load implements [artifact.Service]. A nil version loads the latest version.
 func (s *Service) Load(ctx context.Context, req *artifact.LoadRequest) (_ *artifact.LoadResponse, err error) {
 	if err := req.Validate(); err != nil {
 		return nil, fmt.Errorf("request validation failed: %w", err)
@@ -212,8 +213,7 @@ func (s *Service) Load(ctx context.Context, req *artifact.LoadRequest) (_ *artif
 	return &artifact.LoadResponse{Part: genai.NewPartFromBytes(data, aws.ToString(out.ContentType))}, nil
 }
 
-// Delete implements [artifact.Service]. Version 0 deletes every version;
-// deleting a specific version exposes the previous one as latest.
+// Delete removes all versions when Version is nil.
 func (s *Service) Delete(ctx context.Context, req *artifact.DeleteRequest) error {
 	if err := req.Validate(); err != nil {
 		return fmt.Errorf("request validation failed: %w", err)
@@ -230,8 +230,8 @@ func (s *Service) Delete(ctx context.Context, req *artifact.DeleteRequest) error
 		return nil
 	}
 
-	if req.Version != 0 {
-		return deleteVersion(req.Version)
+	if req.Version != nil {
+		return deleteVersion(*req.Version)
 	}
 
 	existing, err := s.versions(ctx, &artifact.VersionsRequest{
@@ -311,7 +311,7 @@ func (s *Service) versions(ctx context.Context, req *artifact.VersionsRequest) (
 	return &artifact.VersionsResponse{Versions: versions}, nil
 }
 
-// GetArtifactVersion implements [artifact.Service]. Version 0 resolves to the
+// GetArtifactVersion implements [artifact.Service]. A nil version resolves to the
 // latest version.
 func (s *Service) GetArtifactVersion(
 	ctx context.Context,
@@ -358,14 +358,14 @@ func (s *Service) GetArtifactVersion(
 	}, nil
 }
 
-// resolveVersion returns the given version, or the latest when it is 0.
+// resolveVersion returns the given version, or the latest when it is nil.
 func (s *Service) resolveVersion(
 	ctx context.Context,
 	appName, userID, sessionID, fileName string,
-	version int64,
+	version *int64,
 ) (int64, error) {
-	if version != 0 {
-		return version, nil
+	if version != nil {
+		return *version, nil
 	}
 	resp, err := s.versions(ctx, &artifact.VersionsRequest{
 		AppName: appName, UserID: userID, SessionID: sessionID, FileName: fileName,

@@ -105,7 +105,11 @@ func (s *Service) PresignLoad(ctx context.Context, req *PresignLoadRequest) (*Pr
 		return nil, fmt.Errorf("request validation failed: %w", err)
 	}
 
-	version, err := s.resolveVersion(ctx, req.AppName, req.UserID, req.SessionID, req.FileName, req.Version)
+	var requested *int64
+	if req.Version != 0 {
+		requested = &req.Version
+	}
+	version, err := s.resolveVersion(ctx, req.AppName, req.UserID, req.SessionID, req.FileName, requested)
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +117,7 @@ func (s *Service) PresignLoad(ctx context.Context, req *PresignLoadRequest) (*Pr
 	// resolveVersion returns an explicit version as-is without an S3 probe.
 	// Verify the object exists so callers get fs.ErrNotExist rather than a
 	// signed URL that returns 404 on use.
-	if req.Version != 0 {
+	if requested != nil {
 		key := s.objectKey(req.AppName, req.UserID, req.SessionID, req.FileName, version)
 		if _, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{
 			Bucket: aws.String(s.cfg.Bucket),

@@ -61,7 +61,7 @@ func (f *fakeArtifacts) Load(context.Context, string) (*artifact.LoadResponse, e
 	return nil, errors.New("not implemented")
 }
 
-func (f *fakeArtifacts) LoadVersion(context.Context, string, int) (*artifact.LoadResponse, error) {
+func (f *fakeArtifacts) LoadVersion(context.Context, string, *int64) (*artifact.LoadResponse, error) {
 	return nil, errors.New("not implemented")
 }
 

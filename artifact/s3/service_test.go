@@ -286,7 +286,7 @@ func TestLoadLatestAndSpecificVersion(t *testing.T) {
 	}
 
 	v1, err := svc.Load(context.Background(), &artifact.LoadRequest{
-		AppName: "app", UserID: "u1", SessionID: "s1", FileName: "report.txt", Version: 1,
+		AppName: "app", UserID: "u1", SessionID: "s1", FileName: "report.txt", Version: aws.Int64(1),
 	})
 	if err != nil {
 		t.Fatalf("Load v1: %v", err)
@@ -313,7 +313,7 @@ func TestDeleteSpecificVersionExposesPreviousAsLatest(t *testing.T) {
 	saveText(t, svc, "report.txt", "two")
 
 	if err := svc.Delete(context.Background(), &artifact.DeleteRequest{
-		AppName: "app", UserID: "u1", SessionID: "s1", FileName: "report.txt", Version: 2,
+		AppName: "app", UserID: "u1", SessionID: "s1", FileName: "report.txt", Version: aws.Int64(2),
 	}); err != nil {
 		t.Fatalf("Delete v2: %v", err)
 	}
@@ -329,7 +329,7 @@ func TestDeleteSpecificVersionExposesPreviousAsLatest(t *testing.T) {
 	}
 }
 
-func TestDeleteVersionZeroDeletesAllVersions(t *testing.T) {
+func TestDeleteNilVersionDeletesAllVersions(t *testing.T) {
 	fake := newFakeS3()
 	svc := newTestService(t, fake, Config{Bucket: "b"})
 	saveText(t, svc, "report.txt", "one")
